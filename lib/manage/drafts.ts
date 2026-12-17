@@ -2,7 +2,7 @@
 
 import { createSessionStore } from "@/lib/session/create-store";
 
-/** The slot chosen on "Reschedule Appointment", kept while the review and payment steps run. */
+/** The slot chosen on "Reschedule Appointment", kept while the review step runs. */
 export type RescheduleDraft = { reference: string; date: string | null; time: string | null };
 export const rescheduleStore = createSessionStore<RescheduleDraft>("tiameds.reschedule", {
   reference: "",
@@ -10,23 +10,21 @@ export const rescheduleStore = createSessionStore<RescheduleDraft>("tiameds.resc
   time: null,
 });
 
-/** The reason picked on "Cancel Appointment". */
-export type CancelDraft = { reference: string; reason: string; other: string };
-export const cancelStore = createSessionStore<CancelDraft>("tiameds.cancel", {
+/**
+ * The reason picked on "Cancel Appointment": the backend's `code` ("BOOKING_MISTAKE"), the `label`
+ * it is listed under, and the free text of "Other" (`OTHER`).
+ */
+export type CancelDraft = { reference: string; reason: string; label: string; other: string };
+export const cancelStore = createSessionStore<CancelDraft>("tiameds.cancel-draft", {
   reference: "",
   reason: "",
+  label: "",
   other: "",
 });
 
-/** Cancellation reasons, in the order Figma lists them. */
-export const CANCELLATION_REASONS = [
-  "Change of Plans",
-  "Patient Unavailable",
-  "Appointment No Longer Required",
-  "Booked by Mistake",
-  "Other",
-] as const;
+/** The code the backend takes for "Other", which needs the free text. */
+export const OTHER_REASON = "OTHER";
 
-/** What the reason reads as on the review and confirmation screens ("Other" shows the free text). */
+/** What the reason reads as on the review screen ("Other" shows the free text). */
 export const reasonLabel = (draft: CancelDraft) =>
-  draft.reason === "Other" && draft.other.trim() ? draft.other.trim() : draft.reason;
+  draft.reason === OTHER_REASON && draft.other.trim() ? draft.other.trim() : draft.label;

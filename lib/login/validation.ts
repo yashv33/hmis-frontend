@@ -44,8 +44,9 @@ export function validateIdentifier(raw: string): string | undefined {
     : "Enter a valid 10-digit mobile number";
 }
 
+/** The backend rejects a blank password (400), so one made of spaces counts as empty. */
 export function validatePassword(value: string): string | undefined {
-  return value ? undefined : "Enter your password";
+  return value.trim() ? undefined : "Enter your password";
 }
 
 export function validateField(

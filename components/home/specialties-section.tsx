@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { SPECIALTIES } from "@/lib/home/content";
+import { useSpecialties } from "@/lib/api/use-resource";
+import { toHomeSpecialties } from "@/lib/home/content";
+import { ListError, ListSkeleton } from "./section-state";
 
 const ROW_FOCUS =
   "outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-secondary-700";
@@ -15,16 +17,19 @@ const ROW_FOCUS =
  *            two-column list of eight rows (name, description, doctor count) and the
  *            "View All 40+ Specialties" button
  *  mobile  — eyebrow + two-tone headline, six rows with the count inline, full-width button
- * Each row opens Find a Doctor with that specialty selected.
+ * Each row opens Find a Doctor with that specialty selected. The rows (name, description, doctor
+ * count) come from the backend (`GET /specialties`).
  */
 export function SpecialtiesSection() {
   const [query, setQuery] = useState("");
   const searchId = useId();
   const listId = useId();
+  const resource = useSpecialties();
+  const specialties = useMemo(() => toHomeSpecialties(resource.data ?? []), [resource.data]);
   const q = query.trim().toLowerCase();
   const matches = q
-    ? SPECIALTIES.filter((s) => `${s.name} ${s.description}`.toLowerCase().includes(q))
-    : SPECIALTIES;
+    ? specialties.filter((s) => `${s.name} ${s.description}`.toLowerCase().includes(q))
+    : specialties;
 
   return (
     <section aria-label="Specialties" className="bg-white">
@@ -38,8 +43,13 @@ export function SpecialtiesSection() {
             Start with the <span className="font-semibold text-secondary-800">care you need.</span>
           </h2>
         </div>
+        {resource.loading ? (
+          <ListSkeleton rows={6} />
+        ) : resource.failed ? (
+          <ListError what="the specialties" onRetry={resource.retry} />
+        ) : (
         <ul>
-          {SPECIALTIES.filter((s) => s.mobile).map((s) => (
+          {specialties.filter((s) => s.mobile).map((s) => (
             <li key={s.id} className="border-t border-pneutral-200 last:border-b">
               <Link href={s.href} className={`flex items-center gap-3 py-4 ${ROW_FOCUS}`}>
                 <span className="flex shrink-0 rounded-full bg-secondary-50 p-3">
@@ -58,6 +68,7 @@ export function SpecialtiesSection() {
             </li>
           ))}
         </ul>
+        )}
         <Button href="/specialties" variant="outlined" tone="secondary" shape="pill" fullWidth>
           View all 40+ specialties
         </Button>
@@ -105,7 +116,13 @@ export function SpecialtiesSection() {
             </Button>
           </div>
 
-          {matches.length === 0 ? (
+          {resource.loading ? (
+            <ListSkeleton rows={4} className="grid min-w-0 flex-1 grid-cols-1 gap-x-6 xl:grid-cols-2" />
+          ) : resource.failed ? (
+            <div className="flex-1">
+              <ListError what="the specialties" onRetry={resource.retry} />
+            </div>
+          ) : matches.length === 0 ? (
             <p className="flex-1 py-4 font-paragraph text-typo-md text-pneutral-700">
               No specialties match &ldquo;{query.trim()}&rdquo;. Try another name.
             </p>

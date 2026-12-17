@@ -9,16 +9,11 @@ import { Icon } from "@/components/ui/icon";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { cn } from "@/lib/cn";
 import { formatDate, formatTime } from "@/lib/booking/dates";
-import { formatMobile } from "@/lib/booking/patient";
-import {
-  consultationModeLabel,
-  consultationTypeLabel,
-  type BookingDraft,
-} from "@/lib/booking/store";
+import { consultationModeText, consultationTypeText } from "@/lib/api/labels";
+import type { BookingConfirmationDto } from "@/lib/api/types";
 import { useStepGuard } from "@/lib/booking/use-step-guard";
-import { startVerifiedSession } from "@/lib/manage/store";
-import { HOSPITAL_ADDRESS, hospitalName } from "@/lib/find-doctor/doctors";
-import type { Doctor } from "@/lib/find-doctor/types";
+import { openAppointment } from "@/lib/manage/store";
+import { hospitalName } from "@/lib/find-doctor/doctors";
 import { SuccessHeader } from "./success-header";
 import { BookingLayout, BookingSkeleton } from "./booking-layout";
 
@@ -27,12 +22,14 @@ const TITLE = "Appointment Booked Successfully";
 /**
  * Appointment confirmation — Figma G-01.08 "Appointment Booked Successfully" (desktop 162:48106,
  * mobile 162:48107; Paid 162:50585, Payment Due 162:51206). A booking is only ever confirmed here:
- * the guard sends anyone without a confirmed booking back to the first incomplete step.
+ * the guard sends anyone without a confirmed booking back to the first incomplete step. Everything
+ * shown is what the backend booked (`POST /appointments`). Nothing is paid online, so the payment
+ * status is always "Payment Due" (the fee is paid at the hospital).
  */
 export function ConfirmationStep() {
   const guard = useStepGuard("confirmation");
   if (!guard || !guard.draft.confirmation) return <BookingSkeleton step={4} title={TITLE} />;
-  return <Confirmation doctor={guard.doctor} draft={guard.draft} />;
+  return <Confirmation confirmation={guard.draft.confirmation} />;
 }
 
 function Row({ label, value, last = false }: { label: string; value: ReactNode; last?: boolean }) {
@@ -78,12 +75,10 @@ function BeforeYourVisit({ time, className }: { time: string | null; className?:
   );
 }
 
-function Confirmation({ doctor, draft }: { doctor: Doctor; draft: BookingDraft }) {
+function Confirmation({ confirmation }: { confirmation: BookingConfirmationDto }) {
   const router = useRouter();
-  const confirmation = draft.confirmation!;
-  const patient = draft.patient!;
-  const paid = confirmation.paymentStatus === "paid";
-  const hospital = draft.hospital ?? doctor.hospital;
+  const { appointment } = confirmation;
+  const notification = confirmation.notification;
 
   // The confirmed draft stays in the session (the guard keeps this page the only reachable step);
   // the next "View Availability" starts a fresh booking over it.
@@ -100,14 +95,18 @@ function Confirmation({ doctor, draft }: { doctor: Doctor; draft: BookingDraft }
       />
       <SuccessHeader
         title={TITLE}
-        description={`We've sent the appointment details to ${formatMobile(patient.mobile)}.`}
+        description={
+          notification?.sent
+            ? `We've sent the appointment details to ${notification.to ?? appointment.bookingContact.maskedMobile ?? "your mobile"}.`
+            : "Your appointment is confirmed. Keep the reference below to view or manage it."
+        }
       />
 
       <BookingLayout
         actionBar={false}
         rail={
           <>
-            <BeforeYourVisit time={draft.time} />
+            <BeforeYourVisit time={appointment.time} />
             <BookingHelpCard />
           </>
         }
@@ -115,32 +114,29 @@ function Confirmation({ doctor, draft }: { doctor: Doctor; draft: BookingDraft }
         <div className="flex flex-col gap-6 px-4 py-6 lg:rounded-lg lg:border lg:border-pneutral-200 lg:bg-white lg:p-8">
           <h2 className="font-heading text-h6 font-semibold text-pneutral-900">Appointment Confirmation</h2>
           <dl>
-            <Row label="Appointment Reference" value={confirmation.reference} />
+            <Row label="Appointment Reference" value={appointment.appointmentRef} />
             <Row label="Appointment Status" value={<StatusBadge tone="success">Confirmed</StatusBadge>} />
-            <Row label="Patient Name" value={patient.name} />
-            {confirmation.registrationId ? (
-              <Row label="Provisional Registration ID" value={confirmation.registrationId} />
+            <Row label="Patient Name" value={appointment.patient.name} />
+            {confirmation.tempRegistrationId ? (
+              <Row label="Provisional Registration ID" value={confirmation.tempRegistrationId} />
             ) : (
-              <Row label="UHID" value={patient.uhid ?? ""} />
+              <Row label="UHID" value={appointment.patient.uhid ?? ""} />
             )}
-            <Row label="Doctor Name" value={doctor.name} />
-            <Row label="Hospital Name" value={hospitalName(hospital)} />
-            <Row label="Consultation Type" value={consultationTypeLabel(draft.consultationType)} />
-            <Row label="Consultation Mode" value={consultationModeLabel(draft.mode)} />
-            <Row label="Appointment Date" value={draft.date ? formatDate(draft.date) : "—"} />
-            <Row label="Appointment Time" value={draft.time ? formatTime(draft.time) : "—"} />
-            <Row
-              label="Payment Status"
-              value={<StatusBadge tone={paid ? "success" : "warning"}>{paid ? "Paid" : "Payment Due"}</StatusBadge>}
-            />
-            <Row label="Hospital Location" value={HOSPITAL_ADDRESS[hospital]} last />
+            <Row label="Doctor Name" value={appointment.doctor.name} />
+            <Row label="Hospital Name" value={hospitalName(appointment.hospital.city)} />
+            <Row label="Consultation Type" value={consultationTypeText(appointment.consultationType)} />
+            <Row label="Consultation Mode" value={consultationModeText(appointment.mode)} />
+            <Row label="Appointment Date" value={formatDate(appointment.date)} />
+            <Row label="Appointment Time" value={formatTime(appointment.time)} />
+            <Row label="Payment Status" value={<StatusBadge tone="warning">Payment Due</StatusBadge>} />
+            <Row label="Hospital Location" value={confirmation.hospitalLocation.address} last />
           </dl>
           <div className="flex flex-wrap items-center gap-3">
             <Button
               shape="pill"
               onClick={() => {
-                // Booked just now with a verified mobile: the details open without another OTP.
-                startVerifiedSession(confirmation.reference, patient.mobile);
+                // Booked just now by this browser: the details open without another OTP.
+                openAppointment(appointment.appointmentRef);
                 leave("/manage-appointment/details");
               }}
               className="w-[177px]"
@@ -154,7 +150,7 @@ function Confirmation({ doctor, draft }: { doctor: Doctor; draft: BookingDraft }
               Return Home
             </Button>
           </div>
-          <BeforeYourVisit time={draft.time} className="lg:hidden" />
+          <BeforeYourVisit time={appointment.time} className="lg:hidden" />
         </div>
       </BookingLayout>
     </>

@@ -1,128 +1,109 @@
-import type { Doctor } from "@/lib/find-doctor/types";
+import { checkFollowUp, checkReferral } from "@/lib/api/appointments";
+import type { EligibilityDto } from "@/lib/api/types";
 import { hospitalName } from "@/lib/find-doctor/doctors";
-import { addDays, formatDate, now, parseISODate, toISODate } from "./dates";
-import { delay } from "./patient";
+import { addDays, formatDate, parseISODate, toISODate } from "./dates";
+import type { BookingDraft } from "./store";
 
 export type VerifyKind = "follow-up" | "referral";
 export type Eligibility = "eligible" | "not-eligible" | "verification-required";
 
-export type VerifyResult =
-  | { status: "invalid"; message: string }
-  | {
-      status: Eligibility;
-      /** Summary rows above the eligibility row. */
-      rows: [string, string][];
-      /** The "Follow-up Eligibility" / "Referral Eligibility" label. */
-      eligibilityLabel: string;
-      /** Eligible only: ISO last day of the validity window (carried into the booking). */
-      validUntil?: string;
-      /** Shown when eligible — after the eligibility row (follow-up) or before it (referral). */
-      validityRow?: [string, string];
-      validityPosition?: "before" | "after";
-      /** Explanation under the summary when not eligible / verification is required. */
-      message?: string;
-    };
-
-export const REFERENCE_FORMAT: Record<VerifyKind, { label: string; example: string; pattern: RegExp }> = {
-  "follow-up": { label: "Previous Appointment Reference", example: "TMH-261020-0187", pattern: /^TMH-(\d{2})(\d{2})(\d{2})-(\d{4})$/ },
-  referral: { label: "Referral Reference", example: "REF-2026-04417", pattern: /^REF-(\d{4})-(\d{5})$/ },
+/** What the Verify step draws for a result from `POST /appointments/eligibility/{follow-up|referral}`. */
+export type VerifyResult = {
+  status: Eligibility;
+  /** Summary rows above the eligibility row. */
+  rows: [string, string][];
+  /** The "Follow-up Eligibility" / "Referral Eligibility" label. */
+  eligibilityLabel: string;
+  /** Shown when eligible — after the eligibility row (follow-up) or before it (referral). */
+  validityRow?: [string, string];
+  validityPosition?: "before" | "after";
+  /** Explanation under the summary when not eligible / verification is required. */
+  message?: string;
 };
 
-export const normalizeVerifyReference = (value: string) => value.trim().toUpperCase();
+/** Reference formats the backend accepts: APT + 6 digits (a completed visit), REF + 6 digits (a referral). */
+export const REFERENCE_FORMAT: Record<VerifyKind, { label: string; example: string; pattern: RegExp }> = {
+  "follow-up": { label: "Previous Appointment Reference", example: "APT000099", pattern: /^APT\d{6}$/ },
+  referral: { label: "Referral Reference", example: "REF000045", pattern: /^REF\d{6}$/ },
+};
+
+export const normalizeVerifyReference = (value: string) => value.replace(/\s+/g, "").toUpperCase();
+
+/** Does the typed reference look right for this kind? Returns the message to show when it does not. */
+export function referenceProblem(kind: VerifyKind, reference: string) {
+  const format = REFERENCE_FORMAT[kind];
+  return format.pattern.test(normalizeVerifyReference(reference))
+    ? null
+    : `Enter the reference like ${format.example}.`;
+}
+
+const STATUS: Record<EligibilityDto["status"], Eligibility> = {
+  ELIGIBLE: "eligible",
+  NOT_ELIGIBLE: "not-eligible",
+  VERIFICATION_REQUIRED: "verification-required",
+};
+
+/** Maps the backend's answer to the rows the screen draws. */
+export function describeEligibility(kind: VerifyKind, dto: EligibilityDto): VerifyResult {
+  const status = STATUS[dto.status];
+  const message = status === "eligible" ? undefined : (dto.reason ?? undefined);
+
+  if (kind === "follow-up") {
+    const rows: [string, string][] = [];
+    if (dto.previousConsultationDate) rows.push(["Previous Consultation Date", formatDate(dto.previousConsultationDate)]);
+    if (dto.doctor) rows.push(["Previous Consulting Doctor", dto.doctor.name]);
+    if (dto.hospital) rows.push(["Previous Consultation Hospital", hospitalName(dto.hospital.city)]);
+    const end =
+      status === "eligible" && dto.previousConsultationDate && dto.followUpDays
+        ? toISODate(addDays(parseISODate(dto.previousConsultationDate), dto.followUpDays))
+        : null;
+    return {
+      status,
+      rows,
+      eligibilityLabel: "Follow-up Eligibility",
+      validityRow: end ? ["Follow-up Validity End Date", formatDate(end)] : undefined,
+      validityPosition: "after",
+      message,
+    };
+  }
+
+  const rows: [string, string][] = [];
+  if (dto.referringDoctor) rows.push(["Referring Doctor", dto.referringDoctor]);
+  // The backend only reports an eligible referral as active; for the others the message says why.
+  if (status === "eligible") rows.push(["Referral Status", "Active"]);
+  if (dto.referredSpecialty) rows.push(["Referred Specialty", dto.referredSpecialty]);
+  if (dto.referredDoctor) rows.push(["Referred Doctor", dto.referredDoctor]);
+  return {
+    status,
+    rows,
+    eligibilityLabel: "Referral Eligibility",
+    validityRow:
+      status === "eligible" && dto.validUntil ? ["Referral Validity End Date", formatDate(dto.validUntil)] : undefined,
+    validityPosition: "before",
+    message,
+  };
+}
 
 /**
- * Mock rules (so every state in the designs can be reached):
- *  follow-up  TMH-YYMMDD-NNNN — the earlier visit's date is in the reference. Eligible while the
- *             appointment is within 30 days of it, otherwise Not Eligible. NNNN = 9999 can't be
- *             confirmed online (Verification Required).
- *  referral   REF-YYYY-NNNNN — ends in 0 → Not Eligible, ends in 9 → Verification Required
- *             (status Pending), anything else Eligible.
- * The sample references drawn in Figma (TMH-261020-0187, REF-2026-04417) are Eligible.
+ * Asks the backend whether the typed reference may be used for this booking. Throws `ApiError`
+ * (400 `VALIDATION_FAILED` for a malformed reference, 400 `OTP_NOT_VERIFIED` when the mobile
+ * verification has lapsed).
  */
 export async function verifyReference(
   kind: VerifyKind,
   reference: string,
-  doctor: Doctor,
-  appointmentDate: string,
-): Promise<VerifyResult> {
-  await delay(900);
+  draft: BookingDraft,
+  signal?: AbortSignal,
+): Promise<{ dto: EligibilityDto; result: VerifyResult }> {
   const ref = normalizeVerifyReference(reference);
-  const match = REFERENCE_FORMAT[kind].pattern.exec(ref);
-  if (!match) {
-    return {
-      status: "invalid",
-      message: `Enter the reference like ${REFERENCE_FORMAT[kind].example}.`,
-    };
-  }
-
-  if (kind === "follow-up") {
-    const previous = new Date(2000 + Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-    if (Number.isNaN(previous.getTime()) || previous.getMonth() !== Number(match[2]) - 1 || previous > now()) {
-      return { status: "invalid", message: "That reference doesn't match a past appointment." };
-    }
-    const validUntil = addDays(previous, 30);
-    const rows: [string, string][] = [
-      ["Previous Consultation Date", formatDate(toISODate(previous))],
-      ["Previous Consulting Doctor", doctor.name],
-      ["Previous Consultation Hospital", hospitalName(doctor.hospital)],
-    ];
-    if (match[4] === "9999") {
-      return {
-        status: "verification-required",
-        rows,
-        eligibilityLabel: "Follow-up Eligibility",
-        message: "We couldn't confirm this consultation online. Call our helpline, or book it as a New Consultation.",
-      };
-    }
-    if (parseISODate(appointmentDate) > validUntil) {
-      return {
-        status: "not-eligible",
-        rows,
-        eligibilityLabel: "Follow-up Eligibility",
-        message:
-          "This appointment can't be booked as a follow-up because the follow-up period has ended. You can book it as a New Consultation instead.",
-      };
-    }
-    return {
-      status: "eligible",
-      rows,
-      eligibilityLabel: "Follow-up Eligibility",
-      validUntil: toISODate(validUntil),
-      validityRow: ["Follow-up Validity End Date", formatDate(toISODate(validUntil))],
-      validityPosition: "after",
-    };
-  }
-
-  const last = match[2].slice(-1);
-  const referrer = "Dr. Meenakshi Iyer, General Medicine";
-  const common = (status: string): [string, string][] => [
-    ["Referring Doctor", referrer],
-    ["Referral Status", status],
-    ["Referred Specialty", doctor.specialty],
-    ["Referred Doctor", doctor.name],
-  ];
-  if (last === "9") {
-    return {
-      status: "verification-required",
-      rows: common("Pending"),
-      eligibilityLabel: "Referral Eligibility",
-      message: "We couldn't verify this referral online. Call our helpline, or book a New Consultation instead.",
-    };
-  }
-  if (last === "0") {
-    return {
-      status: "not-eligible",
-      rows: common("Active"),
-      eligibilityLabel: "Referral Eligibility",
-      message: "This referral can't be used for this appointment. You can book a New Consultation instead, or call us for help.",
-    };
-  }
-  return {
-    status: "eligible",
-    rows: common("Active"),
-    eligibilityLabel: "Referral Eligibility",
-    validUntil: toISODate(addDays(now(), 27)),
-    validityRow: ["Referral Validity End Date", formatDate(toISODate(addDays(now(), 27)))],
-    validityPosition: "before",
+  const common = {
+    doctorId: draft.doctor!.id,
+    guestPatient: draft.patient!.guest,
+    appointmentDate: draft.date ?? undefined,
   };
+  const dto =
+    kind === "follow-up"
+      ? await checkFollowUp({ ...common, previousAppointmentRef: ref }, signal)
+      : await checkReferral({ ...common, referralRef: ref }, signal);
+  return { dto, result: describeEligibility(kind, dto) };
 }

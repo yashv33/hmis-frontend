@@ -1,5 +1,15 @@
 import type { IconName } from "@/components/ui/icon";
-import type { Role } from "@/lib/session/mock-user";
+
+/** Who a menu item is for. A signed-in patient is `"patient"` (the backend's role `USER`). */
+export type Role = "patient" | "staff";
+
+/**
+ * The menu role for the role name the backend puts on the signed-in account (`USER` → `"patient"`).
+ * `null` for a guest, or for a role the menus don't know: they then get the items meant for everyone.
+ */
+export function menuRole(backendRole: string | null | undefined): Role | null {
+  return backendRole === "USER" ? "patient" : null;
+}
 
 /**
  * Where an item is shown: the desktop header nav, the account dropdown, the signed-in mobile
@@ -106,10 +116,12 @@ export const NAV_ITEMS: NavItem[] = [
   },
 ];
 
-/** Items for one placement, in config order, filtered by role. */
-export function menuFor(placement: Placement, role: Role): NavItem[] {
+/** Items for one placement, in config order, filtered by role (`null` = no account: only the items for everyone). */
+export function menuFor(placement: Placement, role: Role | null): NavItem[] {
   return NAV_ITEMS.filter(
-    (item) => item.placements.includes(placement) && (!item.roles || item.roles.includes(role)),
+    (item) =>
+      item.placements.includes(placement) &&
+      (!item.roles || (role !== null && item.roles.includes(role))),
   );
 }
 

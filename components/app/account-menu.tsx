@@ -6,8 +6,8 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } f
 import { AccountAvatar } from "@/components/ui/avatar";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/cn";
-import { isActive, menuFor } from "@/lib/navigation/menu";
-import { MOCK_USER } from "@/lib/session/mock-user";
+import { isActive, menuFor, menuRole } from "@/lib/navigation/menu";
+import { useAccountUser } from "@/lib/session/auth";
 import { AccountSummary } from "./account-summary";
 import { useShell } from "./app-shell";
 
@@ -27,6 +27,7 @@ const ITEM =
 export function AccountMenu() {
   const { openLogout } = useShell();
   const pathname = usePathname();
+  const user = useAccountUser();
   const menuId = useId();
   const [open, setOpen] = useState(false);
   const [seenPath, setSeenPath] = useState(pathname);
@@ -38,7 +39,7 @@ export function AccountMenu() {
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const items = menuFor("account", MOCK_USER.role);
+  const items = menuFor("account", menuRole(user?.role));
 
   const menuItems = () =>
     Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);

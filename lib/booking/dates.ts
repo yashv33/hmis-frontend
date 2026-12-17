@@ -2,14 +2,10 @@
  * Calendar helpers for the booking flow. Dates travel as ISO strings ("2026-11-05", local time)
  * and times as 24h "HH:MM"; everything shown on screen is formatted here.
  *
- * The mock world's clock: every design in the booking and manage flows is drawn on
- * Tuesday 3 November 2026 in the morning ("Today, 10:30 AM" is Dr. Rajesh Kumar's first free
- * slot), so "now" is pinned there and the Find a Doctor "Next available" texts stay true.
- * Return `new Date()` from `now()` to run the mocks against the real date instead.
+ * `now()` is the real clock: the backend decides what is bookable from its own clock, and the
+ * screens only need today's date to label "Today" and bound the calendar.
  */
-const DEMO_NOW = new Date(2026, 10, 3, 9, 0, 0);
-
-export const now = () => new Date(DEMO_NOW.getTime());
+export const now = () => new Date();
 
 const pad = (n: number) => String(n).padStart(2, "0");
 

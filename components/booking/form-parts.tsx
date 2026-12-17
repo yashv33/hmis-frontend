@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Callout } from "@/components/ui/callout";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { cn } from "@/lib/cn";
 
@@ -46,6 +47,37 @@ export function FieldError({ id, children }: { id: string; children: ReactNode }
       <Icon name="exclamation-circle-outline" />
       {children}
     </p>
+  );
+}
+
+/**
+ * A request failed (not in the Figma frames): the red "Message" callout from the login flow with
+ * the way out — usually "Try again". Announced when it appears.
+ */
+export function StepError({
+  title,
+  children,
+  onRetry,
+  retryLabel = "Try again",
+  className,
+}: {
+  title: string;
+  children: ReactNode;
+  onRetry?: () => void;
+  retryLabel?: string;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex flex-col items-start gap-3", className)}>
+      <Callout tone="error" title={title} className="w-full">
+        {children}
+      </Callout>
+      {onRetry && (
+        <Button variant="outlined" tone="brand" size="sm" shape="responsive" onClick={onRetry}>
+          {retryLabel}
+        </Button>
+      )}
+    </div>
   );
 }
 

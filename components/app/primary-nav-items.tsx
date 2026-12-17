@@ -3,8 +3,8 @@
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { isActive, labelFor, menuFor } from "@/lib/navigation/menu";
-import { MOCK_USER } from "@/lib/session/mock-user";
+import { isActive, labelFor, menuFor, menuRole } from "@/lib/navigation/menu";
+import { useAccountUser } from "@/lib/session/auth";
 
 /**
  * Header nav buttons (Figma 213:462 "Frame 54") driven by the menu config. The current
@@ -15,9 +15,10 @@ import { MOCK_USER } from "@/lib/session/mock-user";
  */
 export function PrimaryNavItems({ highlightActive = false }: { highlightActive?: boolean }) {
   const pathname = usePathname();
+  const user = useAccountUser();
   return (
     <>
-      {menuFor("header", MOCK_USER.role).map((item) => (
+      {menuFor("header", menuRole(user?.role)).map((item) => (
         <Button
           key={item.id}
           href={item.href}

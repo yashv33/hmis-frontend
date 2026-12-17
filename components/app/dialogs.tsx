@@ -5,10 +5,11 @@ import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import { errorMessage } from "@/lib/api/errors";
 import { hospitalName } from "@/lib/find-doctor/doctors";
 import type { Doctor } from "@/lib/find-doctor/types";
 import { normalizeMobile, validateMobileNumber } from "@/lib/login/validation";
-import { manageStore, normalizeReference, REFERENCE_PATTERN } from "@/lib/manage/store";
+import { normalizeReference, REFERENCE_PATTERN, requestLookupCode } from "@/lib/manage/store";
 import { signOut } from "@/lib/session/auth";
 import { clearBooking, useBookingInProgress } from "@/lib/session/booking-draft";
 import { Dialog, DialogHeader } from "./dialog";
@@ -174,6 +175,7 @@ function ManageContent({ onClose }: ContentProps) {
   const [reference, setReference] = useState("");
   const [mobile, setMobile] = useState("");
   const [errors, setErrors] = useState<{ reference?: string; mobile?: string }>({});
+  const [formError, setFormError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -185,23 +187,24 @@ function ManageContent({ onClose }: ContentProps) {
         ? "Enter your appointment reference"
         : REFERENCE_PATTERN.test(ref)
           ? undefined
-          : "Check the reference, e.g. TMH-260511-0042",
+          : "Check the reference, e.g. APT000123",
       mobile: validateMobileNumber(mobile),
     };
     setErrors(next);
+    setFormError("");
     if (next.reference || next.mobile) return;
 
     setSubmitting(true);
-    // Mock lookup. Any well-formed pair is found, except references ending in 0000.
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    if (ref.endsWith("-0000")) {
-      setErrors({ reference: "We couldn't find a booking with this reference and number" });
+    try {
+      // Sends the one-time code; whether the reference and number match a booking is answered on the
+      // Verify step, once the code is right.
+      await requestLookupCode(ref, normalizeMobile(mobile));
+      onClose();
+      router.push("/manage-appointment/verify");
+    } catch (failure) {
+      setFormError(errorMessage(failure, "We couldn't send the code. Please try again."));
       setSubmitting(false);
-      return;
     }
-    manageStore.write({ reference: ref, mobile: normalizeMobile(mobile), verified: false });
-    onClose();
-    router.push("/manage-appointment/verify");
   }
 
   return (
@@ -232,8 +235,9 @@ function ManageContent({ onClose }: ContentProps) {
             data-autofocus
             label="Appointment Reference"
             name="reference"
-            placeholder="e.g. TMH-260511-0042"
+            placeholder="e.g. APT000123"
             autoComplete="off"
+            autoCapitalize="characters"
             value={reference}
             error={errors.reference}
             onChange={(event) => setReference(event.target.value)}
@@ -250,6 +254,12 @@ function ManageContent({ onClose }: ContentProps) {
             error={errors.mobile}
             onChange={(event) => setMobile(event.target.value)}
           />
+          {formError && (
+            <p role="alert" className="flex items-center gap-1 px-1 font-heading text-typo-md text-warning-500">
+              <span>{formError}</span>
+              <Icon name="exclamation-circle-outline" />
+            </p>
+          )}
           <Button
             type="submit"
             shape="pill"

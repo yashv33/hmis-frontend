@@ -1,9 +1,15 @@
 "use client";
 
-import { getDoctor } from "@/lib/find-doctor/doctors";
+import type {
+  BookingConfirmationDto,
+  BookingPayload,
+  ConsultationMode as ApiMode,
+  ConsultationType as ApiType,
+  EligibilityDto,
+  GuestPatientPayload,
+} from "@/lib/api/types";
 import type { Doctor, Hospital } from "@/lib/find-doctor/types";
 import { createSessionStore } from "@/lib/session/create-store";
-import { nextAvailableSlot } from "./availability";
 
 export type ConsultationType = "new" | "follow-up" | "referral";
 export type ConsultationMode = "in-person" | "video";
@@ -24,7 +30,12 @@ export const CONSULTATION_MODES: { value: ConsultationMode; title: string; descr
   { value: "video", title: "Video Consultation", description: "Consult online from wherever you are" },
 ];
 
-/** Only "Mother" and "Other" are drawn; the rest of the list is mock data. */
+/** The screen's values ↔ the backend's enums. */
+export const toApiType = (type: ConsultationType): ApiType =>
+  ({ new: "NEW", "follow-up": "FOLLOW_UP", referral: "REFERRAL" })[type] as ApiType;
+export const toApiMode = (mode: ConsultationMode): ApiMode => (mode === "video" ? "VIDEO" : "IN_PERSON");
+
+/** Only "Mother" and "Other" are drawn; the rest of the list is the backend's relationship list. */
 export const RELATIONSHIPS = [
   "Mother",
   "Father",
@@ -45,13 +56,17 @@ export const consultationTypeLabel = (type: ConsultationType) =>
 export const consultationModeLabel = (mode: ConsultationMode) =>
   mode === "in-person" ? "In-person" : "Video";
 
+/** The OTP proof for the booking contact's mobile lapses this long after it was issued (backend: 15 min). */
+export const OTP_PROOF_MS = 15 * 60 * 1000;
+
 /** The patient as verified on the Patient details step. */
 export type PatientRecord = {
   status: "existing" | "new";
   name: string;
   /** The UHID of an existing patient; a new patient gets a temporary ID when the booking is made. */
   uhid: string | null;
-  age: number;
+  age: number | null;
+  /** "Male" / "Female" / "Other". */
   gender: string;
   /** Booking contact mobile, 10 digits, verified by OTP. */
   mobile: string;
@@ -60,14 +75,16 @@ export type PatientRecord = {
   guardian?: string;
   contactName?: string;
   email?: string;
+  /** Sent to the backend as `guestPatient`; carries the mobile's OTP verification token. */
+  guest: GuestPatientPayload;
+  /** When the mobile's OTP was verified (epoch ms): the proof in `guest` lapses after `OTP_PROOF_MS`. */
+  verifiedAt: number;
 };
 
-export type BookingConfirmation = {
-  /** "APT000123". */
+/** The follow-up / referral check that passed (what the Verify step shows again on Back). */
+export type VerifiedReference = {
   reference: string;
-  paymentStatus: "paid" | "due";
-  /** "TPR000045" — the provisional registration ID a new patient gets when the booking is made. */
-  registrationId: string | null;
+  result: EligibilityDto;
 };
 
 /**
@@ -75,7 +92,10 @@ export type BookingConfirmation = {
  * a refresh don't lose it (a new tab starts afresh).
  */
 export type BookingDraft = {
-  doctorId: string | null;
+  /** The doctor being booked (a snapshot taken when the booking started). */
+  doctor: Doctor | null;
+  /** Backend id of the hospital ("bengaluru") and its city ("Bengaluru"). */
+  hospitalId: string | null;
   hospital: Hospital | null;
   consultationType: ConsultationType;
   mode: ConsultationMode;
@@ -88,14 +108,21 @@ export type BookingDraft = {
   otherRelationship: string;
   patient: PatientRecord | null;
   /** Verified previous-appointment / referral reference (follow-up and referral only). */
-  verification: { reference: string; /** ISO last day of the follow-up / referral validity. */ validUntil?: string } | null;
+  verification: VerifiedReference | null;
   /** Ticked on the summary and confirmed with "Confirm Appointment". */
   consent: boolean;
-  confirmation: BookingConfirmation | null;
+  /** Identifies this booking attempt to the backend so a double click / retry cannot book twice. */
+  idempotencyKey: string | null;
+  /** The booking request `idempotencyKey` was issued for (a different request gets a new key). */
+  idempotencyFor: string | null;
+  /** A message the next step shows once (e.g. "your mobile verification expired"). */
+  notice: string | null;
+  confirmation: BookingConfirmationDto | null;
 };
 
 export const EMPTY_BOOKING: BookingDraft = {
-  doctorId: null,
+  doctor: null,
+  hospitalId: null,
   hospital: null,
   consultationType: "new",
   mode: "in-person",
@@ -107,6 +134,9 @@ export const EMPTY_BOOKING: BookingDraft = {
   patient: null,
   verification: null,
   consent: false,
+  idempotencyKey: null,
+  idempotencyFor: null,
+  notice: null,
   confirmation: null,
 };
 
@@ -120,16 +150,47 @@ export const clearBooking = () => bookingStore.clear();
 export function beginBooking(doctor: Doctor) {
   bookingStore.write({
     ...EMPTY_BOOKING,
-    doctorId: doctor.id,
+    doctor,
+    hospitalId: doctor.hospitalId,
     hospital: doctor.hospital,
-    date: nextAvailableSlot(doctor)?.date ?? null,
+    mode: doctor.supportedModes.length > 0 && !doctor.supportedModes.includes("IN_PERSON") ? "video" : "in-person",
+    date: doctor.nextAvailable?.date ?? null,
   });
 }
 
 /** The doctor a draft is for, if they can still be booked online. */
 export function bookingDoctor(draft: BookingDraft) {
-  const doctor = getDoctor(draft.doctorId);
-  return doctor && doctor.nextAvailable ? doctor : undefined;
+  return draft.doctor && draft.doctor.nextAvailable ? draft.doctor : undefined;
+}
+
+/** Is the mobile's OTP proof still good? (Re-verify on the Patient details step when it is not.) */
+export const patientProofValid = (patient: PatientRecord | null) =>
+  !!patient && Date.now() - patient.verifiedAt < OTP_PROOF_MS;
+
+/** What the backend needs to know about the booking, built from the draft (null until it is complete). */
+export function bookingPayload(draft: BookingDraft): BookingPayload | null {
+  const { doctor, patient } = draft;
+  if (!doctor || !patient || !draft.hospitalId || !draft.date || !draft.time || !draft.bookingFor) return null;
+  const relationship =
+    draft.bookingFor === "self"
+      ? "Self"
+      : draft.relationship === "Other"
+        ? draft.otherRelationship.trim()
+        : draft.relationship;
+  return {
+    doctorId: doctor.id,
+    hospitalId: draft.hospitalId,
+    consultationType: toApiType(draft.consultationType),
+    mode: toApiMode(draft.mode),
+    date: draft.date,
+    time: draft.time,
+    // The wizard books as the anonymous guest, who may only book for a "GUEST" patient.
+    bookingFor: "GUEST",
+    guestPatient: { ...patient.guest, relationship: relationship || undefined },
+    previousAppointmentRef:
+      draft.consultationType === "follow-up" ? draft.verification?.reference : undefined,
+    referralRef: draft.consultationType === "referral" ? draft.verification?.reference : undefined,
+  };
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -142,21 +203,12 @@ export const BOOKING_ROUTES = {
   patient: "/book-appointment/patient-details",
   verify: "/book-appointment/verify",
   review: "/book-appointment/review",
-  payment: "/book-appointment/payment",
   confirmation: "/book-appointment/confirmation",
 } as const;
 
 export type BookingRoute = keyof typeof BOOKING_ROUTES;
 
-const ORDER: BookingRoute[] = [
-  "details",
-  "bookingFor",
-  "patient",
-  "verify",
-  "review",
-  "payment",
-  "confirmation",
-];
+const ORDER: BookingRoute[] = ["details", "bookingFor", "patient", "verify", "review", "confirmation"];
 
 const needsVerification = (draft: BookingDraft) => draft.consultationType !== "new";
 
@@ -164,12 +216,11 @@ const needsVerification = (draft: BookingDraft) => draft.consultationType !== "n
 export function resumeStep(draft: BookingDraft): BookingRoute | null {
   if (!bookingDoctor(draft)) return null;
   if (draft.confirmation) return "confirmation";
-  if (!draft.hospital || !draft.date || !draft.time) return "details";
+  if (!draft.hospitalId || !draft.date || !draft.time) return "details";
   if (!draft.bookingFor) return "bookingFor";
-  if (!draft.patient) return "patient";
+  if (!draft.patient || !patientProofValid(draft.patient)) return "patient";
   if (needsVerification(draft) && !draft.verification) return "verify";
-  if (!draft.consent) return "review";
-  return "payment";
+  return "review";
 }
 
 /** Where to send someone who opens a step they can't see yet. */

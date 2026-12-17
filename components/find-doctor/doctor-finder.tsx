@@ -14,8 +14,8 @@ import { useOptionalShell } from "@/components/app/app-shell";
 import { HelpSection } from "@/components/layout/help-section";
 import { Pagination } from "@/components/ui/pagination";
 import { cn } from "@/lib/cn";
+import { beginBooking, bookingStore } from "@/lib/booking/store";
 import { hospitalName } from "@/lib/find-doctor/doctors";
-import { countDoctors, type SearchResult } from "@/lib/find-doctor/mock-api";
 import {
   DEFAULT_QUERY,
   PAGE_SIZE,
@@ -25,6 +25,7 @@ import {
   serializeQuery,
   type DoctorQuery,
 } from "@/lib/find-doctor/query";
+import type { SearchResult } from "@/lib/find-doctor/search";
 import type { Doctor } from "@/lib/find-doctor/types";
 import { useIsDesktop } from "@/lib/hooks/use-media-query";
 import { AppliedFilters } from "./applied-filters";
@@ -35,6 +36,7 @@ import { EmptyResults, ResultsError } from "./results-states";
 import { MobileResultsCount, ResultsToolbar } from "./results-toolbar";
 import { SearchBar } from "./search-bar";
 import { useDoctorResults } from "./use-doctor-results";
+import { useMatchCount } from "./use-match-count";
 
 const FILTERS_PANEL_ID = "doctor-filters";
 
@@ -115,11 +117,10 @@ function FinderView(props: ViewProps) {
   const countState = { result, loading };
   const doctors = result?.doctors ?? [];
   const isList = query.view === "list";
-  const matchCount = countDoctors({
-    q: query.q,
-    specialty: filterDraft.specialty,
-    hospital: filterDraft.hospital,
-  });
+  const matchCount = useMatchCount(
+    { q: query.q, specialty: filterDraft.specialty, hospital: filterDraft.hospital },
+    filtersOpen,
+  );
   const panelProps = {
     draft: filterDraft,
     onDraftChange: onFilterDraftChange,
@@ -132,7 +133,7 @@ function FinderView(props: ViewProps) {
     query.specialty && { key: "specialty", label: query.specialty, onRemove: onRemoveSpecialty },
     query.hospital && {
       key: "hospital",
-      label: hospitalName(query.hospital as never),
+      label: hospitalName(query.hospital),
       onRemove: onRemoveHospital,
     },
   ].filter(Boolean) as { key: string; label: string; onRemove: () => void }[];
@@ -331,7 +332,7 @@ export function DoctorFinderFallback({ rail }: { rail: ReactNode }) {
 /**
  * /find-doctor — search, filters, sort, view and page all live in the URL query string
  * (`?q=cardio&specialty=Cardiology&hospital=Bengaluru&sort=experience&page=2`), so a refreshed or
- * shared link shows the same results. Data comes from the mock API in `lib/find-doctor`.
+ * shared link shows the same results. Data comes from the backend (`GET /doctors`, see `lib/api`).
  * "View Availability" starts the booking flow (`/book-appointment?doctor=<id>`); "Call for
  * Assistance" opens the assistance overlay.
  */
@@ -342,9 +343,8 @@ export function DoctorFinder({ rail }: { rail: ReactNode }) {
   const shell = useOptionalShell();
 
   const query = useMemo(() => parseQuery(searchParams), [searchParams]);
-  const simulate = searchParams.get("simulate");
   const queryString = serializeQuery(query);
-  const { loading, result, failed, retry } = useDoctorResults(queryString, simulate);
+  const { loading, result, failed, retry } = useDoctorResults(queryString);
 
   // Search box text: edited freely, applied on submit; follows the URL when it changes elsewhere
   // (back/forward, "Clear search").
@@ -366,12 +366,10 @@ export function DoctorFinder({ rail }: { rail: ReactNode }) {
 
   const hrefFor = useCallback(
     (next: DoctorQuery) => {
-      const params = new URLSearchParams(serializeQuery(next));
-      if (simulate) params.set("simulate", simulate);
-      const qs = params.toString();
+      const qs = serializeQuery(next);
       return qs ? `${pathname}?${qs}` : pathname;
     },
-    [pathname, simulate],
+    [pathname],
   );
 
   const navigate = useCallback(
@@ -405,8 +403,13 @@ export function DoctorFinder({ rail }: { rail: ReactNode }) {
     console.info("[find-doctor] view profile (placeholder):", doctor.id);
   }, []);
   const onViewAvailability = useCallback(
-    // The booking flow starts a booking for the doctor in the URL (Select Appointment Details).
-    (doctor: Doctor) => router.push(`/book-appointment?doctor=${encodeURIComponent(doctor.id)}`),
+    (doctor: Doctor) => {
+      // Starts a booking for this doctor (an unfinished one for the same doctor is kept), then opens
+      // Select Appointment Details, which also accepts a bare `?doctor=<id>` link.
+      const current = bookingStore.read();
+      if (current.doctor?.id !== doctor.id || current.confirmation) beginBooking(doctor);
+      router.push(`/book-appointment?doctor=${encodeURIComponent(doctor.id)}`);
+    },
     [router],
   );
   const onCallForAssistance = useCallback(

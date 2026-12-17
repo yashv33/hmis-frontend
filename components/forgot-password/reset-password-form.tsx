@@ -1,15 +1,18 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { FlowActions } from "@/components/flow/flow-actions";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
-import { SAMPLE_MOBILE, updateFlow, useFlow } from "@/lib/forgot-password/flow-store";
-import { resetPassword } from "@/lib/forgot-password/mock-api";
+import { resetPassword } from "@/lib/api/auth";
+import { errorMessage } from "@/lib/api/errors";
+import { updateFlow } from "@/lib/forgot-password/flow-store";
+import { useFlowGuard, type ResetFlow } from "@/lib/forgot-password/use-flow-guard";
 import {
+  passwordRuleMessage,
   validateConfirmPassword,
   validateNewPassword,
 } from "@/lib/forgot-password/validation";
@@ -19,17 +22,33 @@ type Errors = { password?: string; confirm?: string };
 /**
  * Screen C — "R-01.01C Reset Password" (+ "Passwords Don't Match").
  * The design shows plain password fields and the rules as text, so there is no
- * show/hide toggle or strength meter here.
+ * show/hide toggle or strength meter here. Without a verified code (the screen before) the visitor
+ * is sent back to it.
  */
 export function ResetPasswordForm() {
+  const flow = useFlowGuard("reset");
+  return flow ? <ResetPasswordFormBody flow={flow} /> : null;
+}
+
+function ResetPasswordFormBody({ flow }: { flow: ResetFlow }) {
   const router = useRouter();
-  const { mobile } = useFlow();
   const passwordRef = useRef<HTMLInputElement>(null);
   const confirmRef = useRef<HTMLInputElement>(null);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [errors, setErrors] = useState<Errors>({});
   const [submitting, setSubmitting] = useState(false);
+
+  // A page that is left is hidden, not unmounted (Cache Components keeps its state): the new
+  // password must not stay in the form, nor a spinner, for whoever comes back with Back.
+  useLayoutEffect(() => {
+    return () => {
+      setPassword("");
+      setConfirm("");
+      setErrors({});
+      setSubmitting(false);
+    };
+  }, []);
 
   function handlePasswordChange(event: ChangeEvent<HTMLInputElement>) {
     const next = event.target.value;
@@ -64,12 +83,23 @@ export function ResetPasswordForm() {
 
     setSubmitting(true);
     try {
-      await resetPassword(mobile ?? SAMPLE_MOBILE, password);
+      await resetPassword({
+        identifier: flow.mobile,
+        verificationToken: flow.verificationToken,
+        newPassword: password,
+      });
       updateFlow({ resetComplete: true });
+      // Stay in the loading state until the next screen has taken over.
       router.push("/forgot-password/success");
-    } catch {
-      setErrors({ confirm: "Something went wrong. Please try again" });
+    } catch (failure) {
+      // The form's rule matches the backend's, so this is rare: if the backend still rejects the
+      // password it says why, on the password field. Anything else (400 OTP_NOT_VERIFIED when
+      // the 15 minutes for using the verified code ran out, no connection …) is the backend's own
+      // sentence under the last field, as the generic failure always was.
+      const rule = passwordRuleMessage(failure);
+      setErrors(rule ? { password: rule } : { confirm: errorMessage(failure) });
       setSubmitting(false);
+      if (rule) passwordRef.current?.focus();
     }
   }
 

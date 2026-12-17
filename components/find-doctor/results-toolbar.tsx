@@ -1,6 +1,6 @@
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/cn";
-import type { SearchResult } from "@/lib/find-doctor/mock-api";
+import type { SearchResult } from "@/lib/find-doctor/search";
 import { SORT_OPTIONS, type SortKey, type ViewMode } from "@/lib/find-doctor/query";
 
 type CountState = {

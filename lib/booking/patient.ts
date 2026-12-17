@@ -1,13 +1,8 @@
+import type { Gender } from "@/lib/api/types";
 import { now } from "./dates";
 
-/** Mock one-time code accepted by every OTP field in the booking flow (the one drawn in Figma). */
-export const MOCK_OTP = "482916";
+/** Length of the one-time code the backend sends. */
 export const OTP_LENGTH = 6;
-
-/** Registered patient used by the mock "Verify Existing Patient" lookup (the design's sample). */
-const REGISTERED = [
-  { uhid: "APL000123", dob: "14/08/1984", mobile: "9876543210", name: "Rajesh Kumar", gender: "Male" },
-];
 
 export const GENDERS = ["Female", "Male", "Other"] as const;
 
@@ -60,35 +55,13 @@ export const ageLabel = (age: number) => `${age} ${age === 1 ? "Year" : "Years"}
 
 export const isValidEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value.trim());
 
-/** Mock latency so loading states are visible. */
-export const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-export type ExistingLookup = { uhid: string; dob: string; mobile: string; otp: string };
-
-/**
- * Mock verification of an existing patient. Fails the same way for an unknown UHID, a different
- * date of birth or mobile number, or a wrong code, so the screen can't be used to find out which
- * part was wrong (the design's "safe error").
- */
-export async function verifyExistingPatient({ uhid, dob, mobile, otp }: ExistingLookup) {
-  await delay(800);
-  const patient = REGISTERED.find(
-    (p) =>
-      p.uhid === uhid.trim().toUpperCase() &&
-      (!dob || p.dob === dob) &&
-      p.mobile === mobile,
-  );
-  if (!patient || otp !== MOCK_OTP) return null;
-  const birth = parseDob(patient.dob)!;
-  return { name: patient.name, uhid: patient.uhid, age: ageInYears(birth), gender: patient.gender };
+/** "14/08/1984" → "1984-08-14" (the format the backend takes); `null` when it is not a real date. */
+export function dobToIso(typed: string) {
+  const date = parseDob(typed);
+  if (!date) return null;
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-export async function sendOtp(mobile: string) {
-  await delay(600);
-  return isValidMobile(mobile);
-}
-
-export async function checkOtp(code: string) {
-  await delay(600);
-  return code === MOCK_OTP;
-}
+/** The gender list's label → the backend's enum. */
+export const genderToApi = (label: string): Gender | undefined =>
+  ({ Female: "FEMALE", Male: "MALE", Other: "OTHER" } as Record<string, Gender>)[label];

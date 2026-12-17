@@ -1,21 +1,25 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { FlowActions } from "@/components/flow/flow-actions";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
-import { updateFlow } from "@/lib/forgot-password/flow-store";
-import { requestOtp } from "@/lib/forgot-password/mock-api";
+import { forgotPassword } from "@/lib/api/auth";
+import { CODE } from "@/lib/api/codes";
+import { errorMessage, hasCode } from "@/lib/api/errors";
+import { getFlow, updateFlow } from "@/lib/forgot-password/flow-store";
 import { normalizeMobile, validateMobileNumber } from "@/lib/login/validation";
 
 const NOT_FOUND_MESSAGE = "No account is registered with this number.";
 
 /**
  * Screen A — "R-01.01A Forgot Password" (+ "Account Not Found").
- * Validates the number, "sends" an OTP (mock) and moves on to /forgot-password/verify.
+ * Validates the number, asks the backend to send the reset code (`POST /auth/forgot-password`) and
+ * moves on to /forgot-password/verify. An unknown number is a 404 ACCOUNT_NOT_FOUND, which is the
+ * "Account Not Found" frame.
  */
 export function MobileNumberForm() {
   const router = useRouter();
@@ -24,6 +28,12 @@ export function MobileNumberForm() {
   const [error, setError] = useState<string>();
   const [notFound, setNotFound] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // A page that is left is hidden, not unmounted (Cache Components keeps its state): coming back
+  // with Back must find the number still typed, but not a spinner waiting for the next screen.
+  useLayoutEffect(() => {
+    return () => setSubmitting(false);
+  }, []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -40,19 +50,29 @@ export function MobileNumberForm() {
     setSubmitting(true);
     const normalized = normalizeMobile(mobile);
     try {
-      const result = await requestOtp(normalized);
-      if (!result.ok) {
-        setNotFound(true);
-        setSubmitting(false);
-        inputRef.current?.focus();
-        return;
-      }
-      updateFlow({ mobile: normalized, otpVerified: false, resetComplete: false });
+      const sent = await forgotPassword(normalized);
+      updateFlow({
+        mobile: normalized,
+        otpId: sent.otpId,
+        maskedTarget: sent.maskedTarget,
+        resendAfterSeconds: sent.resendAfterSeconds,
+        verificationToken: null,
+        resetComplete: false,
+      });
       // Stay in the loading state until the next screen has taken over.
       router.push("/forgot-password/verify");
-    } catch {
-      setError("Something went wrong. Please try again");
+    } catch (failure) {
+      // The backend allows one code per number every 30 seconds. Coming Back to this screen and
+      // sending to the same number again lands here: the code sent a moment ago is still good.
+      const flow = getFlow();
+      if (hasCode(failure, CODE.otpResendTooSoon) && flow.otpId && flow.mobile === normalized) {
+        router.push("/forgot-password/verify");
+        return;
+      }
+      if (hasCode(failure, CODE.accountNotFound)) setNotFound(true);
+      else setError(errorMessage(failure));
       setSubmitting(false);
+      inputRef.current?.focus();
     }
   }
 

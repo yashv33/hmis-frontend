@@ -7,6 +7,8 @@ import { Breadcrumb } from "@/components/layout/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { CODE } from "@/lib/api/codes";
+import { errorMessage, hasCode } from "@/lib/api/errors";
 import {
   BOOKING_ROUTES,
   consultationTypeLabel,
@@ -19,6 +21,7 @@ import { useStepGuard } from "@/lib/booking/use-step-guard";
 import {
   REFERENCE_FORMAT,
   normalizeVerifyReference,
+  referenceProblem,
   verifyReference,
   type VerifyKind,
   type VerifyResult,
@@ -56,7 +59,9 @@ const COPY: Record<
  * Step 3 of 4 (Patient details) for follow-up and referral consultations — Figma G-01.05A "Verify
  * Previous Consultation" (131:25141 / mobile 131:25616) and G-01.05B "Verify Referral" (131:25765 /
  * 131:26240); the result panels are 128:24026 and 128:24294. The step doesn't exist for a New
- * Consultation. Mock references are described in lib/booking/verification.ts.
+ * Consultation. The backend decides (`POST /appointments/eligibility/follow-up|referral`): a
+ * follow-up must be a completed visit of this patient with this doctor within the follow-up
+ * window, a referral must exist for this patient and match the doctor.
  */
 export function VerifyStep() {
   const guard = useStepGuard("verify");
@@ -80,7 +85,6 @@ function VerifyForm({ doctor, draft }: { doctor: Doctor; draft: BookingDraft }) 
   const [restored, setRestored] = useState(Boolean(draft.verification));
 
   const verified = restored || result?.status === "eligible";
-  const eligible = result?.status === "eligible" ? result : null;
 
   const edit = () => router.push(BOOKING_ROUTES.details);
   const back = () => router.push(BOOKING_ROUTES[previousStep("verify", draft) ?? "patient"]);
@@ -92,27 +96,43 @@ function VerifyForm({ doctor, draft }: { doctor: Doctor; draft: BookingDraft }) 
       document.getElementById(`${ids}-reference`)?.focus();
       return;
     }
+    const problem = referenceProblem(kind, value);
+    if (problem) {
+      setError(problem);
+      document.getElementById(`${ids}-reference`)?.focus();
+      return;
+    }
     setError("");
     setChecking(true);
     setResult(null);
     setRestored(false);
     updateBooking({ verification: null });
-    const outcome = await verifyReference(kind, value, doctor, draft.date ?? "");
-    setChecking(false);
-    if (outcome.status === "invalid") {
-      setError(outcome.message);
+    try {
+      const outcome = await verifyReference(kind, value, draft);
+      setResult(outcome.result);
+      if (outcome.result.status === "eligible") {
+        updateBooking({ verification: { reference: value, result: outcome.dto } });
+      }
+      setStatus(
+        outcome.result.status === "eligible"
+          ? `${format.label} verified. You can continue.`
+          : (outcome.result.message ?? ""),
+      );
+    } catch (failure) {
+      if (hasCode(failure, CODE.otpNotVerified)) {
+        // The mobile check lapsed while the person was on this step: verify the mobile again.
+        updateBooking({
+          patient: null,
+          notice: "Your mobile number verification has expired. Verify the mobile number again to continue.",
+        });
+        router.replace(BOOKING_ROUTES.patient);
+        return;
+      }
+      setError(errorMessage(failure, "We couldn't check this reference. Please try again."));
       document.getElementById(`${ids}-reference`)?.focus();
-      return;
+    } finally {
+      setChecking(false);
     }
-    setResult(outcome);
-    if (outcome.status === "eligible") {
-      updateBooking({ verification: { reference: value, validUntil: outcome.validUntil } });
-    }
-    setStatus(
-      outcome.status === "eligible"
-        ? `${format.label} verified. You can continue.`
-        : outcome.message ?? "",
-    );
   };
 
   const changeToNew = () => {
@@ -138,7 +158,7 @@ function VerifyForm({ doctor, draft }: { doctor: Doctor; draft: BookingDraft }) 
     s === "eligible" ? "Eligible" : s === "not-eligible" ? "Not Eligible" : "Verification Required";
 
   const summary =
-    result && result.status !== "invalid" ? (
+    result ? (
       <div className="flex flex-col gap-1 rounded-sm bg-pneutral-50 p-4">
         <dl>
           {result.rows.map(([label, value]) => (

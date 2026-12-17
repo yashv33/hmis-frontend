@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import {
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
@@ -14,7 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
-import { placeholderLogin } from "@/lib/login/placeholder-login";
+import { submitLogin } from "@/lib/login/submit-login";
 import type {
   LoginErrors,
   LoginField,
@@ -22,37 +23,54 @@ import type {
   LoginValues,
 } from "@/lib/login/types";
 import { validateField, validateLogin } from "@/lib/login/validation";
-import { signIn, signOut } from "@/lib/session/auth";
+import { signOut } from "@/lib/session/auth";
 
 type LoginFormProps = {
-  /** Defaults to the placeholder handler (no backend yet). */
+  /** Defaults to signing in with the backend (`submitLogin`). */
   onSubmit?: LoginSubmitHandler;
   onContinueAsGuest?: () => void;
 };
 
 const GENERIC_ERROR = "Something went wrong. Please try again";
 
+const EMPTY_VALUES: LoginValues = { identifier: "", password: "", remember: false };
+
+/** What the banner says, and whether the fields turn red with it (wrong details, not "locked" or "offline"). */
+type Failure = { message: string; credentialsRejected: boolean };
+
 /**
  * "Login Card" — Figma 240:1605 (desktop) / 240:1917 (mobile).
  * The error banner and red field borders are the "Incorrect Details" frames.
  */
-export function LoginForm({ onSubmit = placeholderLogin, onContinueAsGuest }: LoginFormProps) {
+export function LoginForm({ onSubmit = submitLogin, onContinueAsGuest }: LoginFormProps) {
   const router = useRouter();
   const headingId = useId();
-  const [values, setValues] = useState<LoginValues>({
-    identifier: "",
-    password: "",
-    remember: false,
-  });
+  const [values, setValues] = useState<LoginValues>(EMPTY_VALUES);
   const [errors, setErrors] = useState<LoginErrors>({});
   const [touched, setTouched] = useState<Record<LoginField, boolean>>({
     identifier: false,
     password: false,
   });
-  const [formError, setFormError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const identifierRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const signedInRef = useRef(false);
+
+  // With Cache Components a page that is left is hidden, not unmounted. After a successful login
+  // the form must not keep the credentials (a logout lands back on /login) or its busy state for
+  // whoever returns here, so it is emptied as the page is hidden.
+  useLayoutEffect(() => {
+    return () => {
+      if (!signedInRef.current) return;
+      signedInRef.current = false;
+      setValues(EMPTY_VALUES);
+      setErrors({});
+      setTouched({ identifier: false, password: false });
+      setFailure(null);
+      setSubmitting(false);
+    };
+  }, []);
 
   function setErrorFor(field: LoginField, message: string | undefined) {
     setErrors((current) => ({ ...current, [field]: message }));
@@ -63,7 +81,7 @@ export function LoginForm({ onSubmit = placeholderLogin, onContinueAsGuest }: Lo
       const next = { ...values, [field]: event.target.value };
       setValues(next);
       setTouched((current) => ({ ...current, [field]: true }));
-      setFormError(null);
+      setFailure(null);
       // Once a field shows an error, re-check as the user types so it clears when fixed.
       if (errors[field]) setErrorFor(field, validateField(field, next));
     };
@@ -95,7 +113,7 @@ export function LoginForm({ onSubmit = placeholderLogin, onContinueAsGuest }: Lo
     const nextErrors = validateLogin(values);
     setErrors(nextErrors);
     setTouched({ identifier: true, password: true });
-    setFormError(null);
+    setFailure(null);
 
     if (nextErrors.identifier) return identifierRef.current?.focus();
     if (nextErrors.password) return passwordRef.current?.focus();
@@ -106,22 +124,23 @@ export function LoginForm({ onSubmit = placeholderLogin, onContinueAsGuest }: Lo
         ...values,
         identifier: values.identifier.trim(),
       });
-      if (!result.ok) {
-        setFormError(result.message);
-        identifierRef.current?.focus();
-      } else {
-        // Mock session: the public pages swap their guest header for the account header.
-        signIn();
+      if (result.ok) {
+        // The session is saved, so the public pages already swap their guest header for the account
+        // header. Stay in the busy state until /find-doctor has taken over.
+        signedInRef.current = true;
         router.push("/find-doctor");
+        return;
       }
+      setFailure({ message: result.message, credentialsRejected: result.credentialsRejected ?? false });
     } catch {
-      setFormError(GENERIC_ERROR);
-    } finally {
-      setSubmitting(false);
+      setFailure({ message: GENERIC_ERROR, credentialsRejected: false });
     }
+    setSubmitting(false);
+    identifierRef.current?.focus();
   }
 
-  const credentialsRejected = formError !== null;
+  const formError = failure?.message ?? null;
+  const credentialsRejected = failure?.credentialsRejected ?? false;
 
   return (
     <form
@@ -240,7 +259,8 @@ export function LoginForm({ onSubmit = placeholderLogin, onContinueAsGuest }: Lo
         onClick={
           onContinueAsGuest ??
           (() => {
-            signOut();
+            // /login can be reached while signed in: continuing as a guest ends that session.
+            void signOut();
             router.push("/find-doctor");
           })
         }

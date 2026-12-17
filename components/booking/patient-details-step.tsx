@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { BookingHelpCard } from "@/components/layout/booking-help-card";
 import { Breadcrumb } from "@/components/layout/breadcrumb";
 import { Button } from "@/components/ui/button";
@@ -9,24 +9,29 @@ import { ChoiceCard } from "@/components/ui/choice-card";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { CODE } from "@/lib/api/codes";
+import { errorMessage, hasCode } from "@/lib/api/errors";
+import { genderText } from "@/lib/api/labels";
+import { sendOtp, verifyOtp } from "@/lib/api/otp";
+import { verifyExistingPatient } from "@/lib/api/patients";
 import {
   GENDERS,
   OTP_LENGTH,
   ageInYears,
   ageLabel,
-  checkOtp,
+  dobToIso,
   formatDobInput,
   formatMobile,
+  genderToApi,
   isValidEmail,
   isValidMobile,
   mobileDigits,
   parseDob,
-  sendOtp,
-  verifyExistingPatient,
 } from "@/lib/booking/patient";
 import {
   BOOKING_ROUTES,
   nextStep,
+  patientProofValid,
   previousStep,
   updateBooking,
   type BookingDraft,
@@ -34,6 +39,7 @@ import {
 } from "@/lib/booking/store";
 import { useStepGuard } from "@/lib/booking/use-step-guard";
 import type { Doctor } from "@/lib/find-doctor/types";
+import { useCooldown } from "@/lib/hooks/use-cooldown";
 import { AppointmentSummaryCard, AppointmentSummaryMobile } from "./appointment-summary";
 import { BookingHeader } from "./booking-header";
 import { BookingLayout, BookingSkeleton, bookingCard } from "./booking-layout";
@@ -42,6 +48,7 @@ import { FieldHeading, FormActions } from "./form-parts";
 
 const TITLE = "Patient details";
 const OTP_BUTTON = "mt-5 shrink-0";
+const EXPIRED_NOTICE = "Your mobile number verification has expired. Verify the mobile number again to continue.";
 
 type Registration = "existing" | "new";
 type Busy = "send" | "verify-otp" | "verify-patient" | null;
@@ -52,8 +59,13 @@ type FormState = {
   dob: string;
   mobile: string;
   otpSent: boolean;
+  /** The id of the code that was sent (from POST /otp/send). */
+  otpId: string;
   otp: string;
   otpVerified: boolean;
+  /** The proof of the verified code (from POST /otp/verify) and when it was issued. */
+  otpToken: string;
+  verifiedAt: number;
   /** The safe "couldn't verify" panel is showing. */
   verifyFailed: boolean;
   fullName: string;
@@ -69,8 +81,11 @@ const blankForm = (registration: Registration | null): FormState => ({
   dob: "",
   mobile: "",
   otpSent: false,
+  otpId: "",
   otp: "",
   otpVerified: false,
+  otpToken: "",
+  verifiedAt: 0,
   verifyFailed: false,
   fullName: "",
   gender: "",
@@ -83,18 +98,21 @@ const blankForm = (registration: Registration | null): FormState => ({
 function initialForm(patient: PatientRecord | null): FormState {
   if (!patient) return blankForm(null);
   const form = blankForm(patient.status);
-  form.mobile = patient.mobile;
   if (patient.status === "new") {
+    // A new patient's details come back; the mobile only counts as verified while its proof is good.
+    const proofGood = patientProofValid(patient);
     Object.assign(form, {
+      mobile: patient.mobile,
       fullName: patient.name,
       dob: patient.dob ?? "",
       gender: patient.gender,
       guardian: patient.guardian ?? "",
       contactName: patient.contactName ?? "",
       email: patient.email ?? "",
-      otpSent: true,
-      otp: "",
-      otpVerified: true,
+      otpSent: proofGood,
+      otpVerified: proofGood,
+      otpToken: proofGood ? (patient.guest.otpVerificationToken ?? "") : "",
+      verifiedAt: proofGood ? patient.verifiedAt : 0,
     });
   }
   return form;
@@ -102,11 +120,20 @@ function initialForm(patient: PatientRecord | null): FormState {
 
 type Errors = Partial<Record<keyof FormState | "registration" | "mobile" | "otp", string>>;
 
+/** The message under the code field for a failed `POST /otp/verify`. */
+function otpProblem(error: unknown) {
+  return hasCode(error, CODE.otpInvalid)
+    ? "That code isn't right. Check it and try again."
+    : errorMessage(error, "We couldn't check that code. Please try again.");
+}
+
 /**
  * Step 3 of 4 (Patient details) — Figma G-01.04 "Patient Details" (desktop 124:19269, mobile
  * 124:19737; the panel's states 124:18276). Existing patients are verified with UHID, optional date
  * of birth and a mobile number confirmed by OTP; new patients enter their details and a booking
- * contact, whose mobile is confirmed by OTP. Mock OTP: 482916.
+ * contact, whose mobile is confirmed by OTP. The codes are sent and checked by the backend
+ * (`/otp/send`, `/otp/verify`; in development the code is always 123456), existing patients by
+ * `/patients/verify-existing`. The proof of the verified mobile travels with the booking.
  */
 export function PatientDetailsStep() {
   const guard = useStepGuard("patient");
@@ -117,17 +144,26 @@ export function PatientDetailsStep() {
 function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingDraft }) {
   const router = useRouter();
   const ids = useId();
+  const cooldown = useCooldown();
   const [form, setForm] = useState<FormState>(() => initialForm(draft.patient));
   const [errors, setErrors] = useState<Errors>({});
+  const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState<Busy>(null);
   const [verified, setVerified] = useState<PatientRecord | null>(
-    draft.patient?.status === "existing" ? draft.patient : null,
+    draft.patient?.status === "existing" && patientProofValid(draft.patient) ? draft.patient : null,
   );
   const [status, setStatus] = useState("");
+  // Why the person is back here (an expired mobile check, or the booking said so): shown once.
+  const [notice] = useState(() => draft.notice ?? (draft.patient && !patientProofValid(draft.patient) ? EXPIRED_NOTICE : ""));
   const statusRef = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => {
+    if (draft.notice) updateBooking({ notice: null });
+  }, [draft.notice]);
 
   const patch = (changes: Partial<FormState>, clear: (keyof Errors)[] = []) => {
     setForm((current) => ({ ...current, ...changes }));
+    setFormError("");
     if (clear.length) setErrors((current) => ({ ...current, ...Object.fromEntries(clear.map((key) => [key, undefined])) }));
   };
 
@@ -148,6 +184,7 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
     if (form.registration === registration) return;
     setForm(blankForm(registration));
     setErrors({});
+    setFormError("");
     setVerified(null);
     updateBooking({ patient: null });
   };
@@ -161,30 +198,51 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
       return;
     }
     setBusy("send");
-    await sendOtp(digits);
-    setBusy(null);
-    setForm((current) => ({ ...current, otpSent: true, otp: "", otpVerified: false, verifyFailed: false }));
-    setStatus(`We sent a ${OTP_LENGTH}-digit code to ${formatMobile(digits)}.`);
+    try {
+      const sent = await sendOtp("GUEST_PATIENT", digits);
+      cooldown.start(sent.resendAfterSeconds);
+      setForm((current) => ({
+        ...current,
+        otpSent: true,
+        otpId: sent.otpId,
+        otp: "",
+        otpVerified: false,
+        otpToken: "",
+        verifyFailed: false,
+      }));
+      setFormError("");
+      setErrors((current) => ({ ...current, mobile: undefined, otp: undefined }));
+      setStatus(`We sent a ${OTP_LENGTH}-digit code to ${sent.maskedTarget}.`);
+    } catch (error) {
+      setErrors((current) => ({ ...current, mobile: errorMessage(error, "We couldn't send the code. Please try again.") }));
+      document.getElementById(`${ids}-mobile`)?.focus();
+    } finally {
+      setBusy(null);
+    }
   };
 
-  const confirmOtp = async () => {
+  /** Checks the typed code; resolves with the proof (or `null` after showing what went wrong). */
+  const confirmOtp = async (): Promise<{ token: string; at: number } | null> => {
+    if (form.otpVerified && form.otpToken) return { token: form.otpToken, at: form.verifiedAt };
     if (form.otp.length !== OTP_LENGTH) {
       setErrors((current) => ({ ...current, otp: `Enter the ${OTP_LENGTH}-digit code.` }));
       document.getElementById(`${ids}-otp`)?.focus();
-      return false;
+      return null;
     }
     setBusy("verify-otp");
-    const ok = await checkOtp(form.otp);
-    setBusy(null);
-    if (ok) {
-      patch({ otpVerified: true, verifyFailed: false }, ["otp"]);
+    try {
+      const proof = await verifyOtp(form.otpId, form.otp);
+      const at = Date.now();
+      patch({ otpVerified: true, otpToken: proof.verificationToken, verifiedAt: at, verifyFailed: false }, ["otp"]);
       setStatus("Mobile number verified.");
-    } else if (form.registration === "existing") {
-      patch({ verifyFailed: true });
-    } else {
-      setErrors((current) => ({ ...current, otp: "That code isn't right. Check it and try again." }));
+      return { token: proof.verificationToken, at };
+    } catch (error) {
+      setErrors((current) => ({ ...current, otp: otpProblem(error) }));
+      document.getElementById(`${ids}-otp`)?.focus();
+      return null;
+    } finally {
+      setBusy(null);
     }
-    return ok;
   };
 
   /* ----- existing patient ----- */
@@ -197,30 +255,45 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
       document.getElementById(next.uhid ? `${ids}-uhid` : `${ids}-dob`)?.focus();
       return;
     }
-    if (form.otp.length !== OTP_LENGTH) return void confirmOtp();
+    const proof = await confirmOtp();
+    if (!proof) return;
+
+    const digits = mobileDigits(form.mobile);
+    const dobIso = form.dob ? dobToIso(form.dob) : null;
     setBusy("verify-patient");
-    const patient = await verifyExistingPatient({
-      uhid: form.uhid,
-      dob: form.dob,
-      mobile: mobileDigits(form.mobile),
-      otp: form.otp,
-    });
-    setBusy(null);
-    if (!patient) {
-      patch({ verifyFailed: true });
-      return;
+    try {
+      const dto = await verifyExistingPatient({
+        uhid: form.uhid.trim(),
+        dob: dobIso ?? undefined,
+        mobile: digits,
+        otpVerificationToken: proof.token,
+      });
+      const uhid = dto.uhid ?? form.uhid.trim();
+      const record: PatientRecord = {
+        status: "existing",
+        name: dto.name,
+        uhid,
+        age: dto.age,
+        gender: genderText(dto.gender),
+        mobile: digits,
+        guest: { uhid, dob: dobIso ?? undefined, mobile: digits, otpVerificationToken: proof.token },
+        verifiedAt: proof.at,
+      };
+      setVerified(record);
+      updateBooking({ patient: record, verification: null, idempotencyKey: null });
+      setStatus("Patient verified.");
+    } catch (error) {
+      if (hasCode(error, CODE.patientVerificationFailed)) {
+        patch({ verifyFailed: true });
+      } else if (hasCode(error, CODE.otpNotVerified)) {
+        patch({ otpVerified: false, otpToken: "", otp: "" });
+        setErrors((current) => ({ ...current, otp: "Your code has expired. Send a new code and verify it again." }));
+      } else {
+        setFormError(errorMessage(error, "We couldn't verify the patient. Please try again."));
+      }
+    } finally {
+      setBusy(null);
     }
-    const record: PatientRecord = {
-      status: "existing",
-      name: patient.name,
-      uhid: patient.uhid,
-      age: patient.age,
-      gender: patient.gender,
-      mobile: mobileDigits(form.mobile),
-    };
-    setVerified(record);
-    updateBooking({ patient: record, verification: null });
-    setStatus("Patient verified.");
   };
 
   const changePatient = () => {
@@ -255,7 +328,7 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
     if (age !== null && age < 18 && !form.guardian.trim()) next.guardian = "Enter a guardian's name for a patient under 18.";
     if (!form.contactName.trim()) next.contactName = "Enter the booking contact's name.";
     if (!isValidMobile(mobileDigits(form.mobile))) next.mobile = "Enter a valid 10-digit mobile number.";
-    else if (!form.otpVerified) next.mobile = "Verify this mobile number with the code we send.";
+    else if (!form.otpVerified || !form.otpToken) next.mobile = "Verify this mobile number with the code we send.";
     if (!isValidEmail(form.email)) next.email = "Enter a valid email address.";
     setErrors(next);
     const order: [keyof Errors, string][] = [
@@ -267,19 +340,31 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
       document.getElementById(`${ids}-${first[1]}`)?.focus();
       return;
     }
+    const digits = mobileDigits(form.mobile);
     const record: PatientRecord = {
       status: "new",
       name: form.fullName.trim(),
       uhid: null,
       age: age ?? 0,
       gender: form.gender,
-      mobile: mobileDigits(form.mobile),
+      mobile: digits,
       dob: form.dob,
       guardian: form.guardian.trim(),
       contactName: form.contactName.trim(),
       email: form.email.trim(),
+      guest: {
+        name: form.fullName.trim(),
+        dob: dobToIso(form.dob) ?? undefined,
+        gender: genderToApi(form.gender),
+        mobile: digits,
+        otpVerificationToken: form.otpToken,
+        guardianName: form.guardian.trim() || undefined,
+        contactName: form.contactName.trim(),
+        email: form.email.trim(),
+      },
+      verifiedAt: form.verifiedAt,
     };
-    updateBooking({ patient: record, verification: null });
+    updateBooking({ patient: record, verification: null, idempotencyKey: null });
     router.push(BOOKING_ROUTES[nextStep("patient", draft)]);
   };
 
@@ -299,7 +384,10 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
         error={errors.mobile}
         trailing={form.otpVerified ? <Icon name="check-circle-micro" className="text-success-600" /> : undefined}
         onChange={(event) =>
-          patch({ mobile: mobileDigits(event.target.value), otpSent: false, otp: "", otpVerified: false, verifyFailed: false }, ["mobile"])
+          patch(
+            { mobile: mobileDigits(event.target.value), otpSent: false, otpId: "", otp: "", otpVerified: false, otpToken: "", verifyFailed: false },
+            ["mobile"],
+          )
         }
         className="min-w-0 flex-1"
       />
@@ -308,11 +396,11 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
         size="lg"
         shape="rounded"
         loading={busy === "send"}
-        disabled={opts.disabled}
+        disabled={opts.disabled || (form.otpSent && !cooldown.ready)}
         onClick={sendCode}
         className={`${OTP_BUTTON} ${form.otpSent ? "w-[146px]" : "w-[126px]"}`}
       >
-        {form.otpSent ? "Resend OTP" : "Send OTP"}
+        {form.otpSent ? (cooldown.ready ? "Resend OTP" : `Resend in ${cooldown.remaining}s`) : "Send OTP"}
       </Button>
     </div>
   );
@@ -331,7 +419,7 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
           value={form.otp}
           error={errors.otp}
           trailing={form.otpVerified ? <Icon name="check-circle-micro" className="text-success-600" /> : undefined}
-          onChange={(event) => patch({ otp: event.target.value.replace(/\D/g, "").slice(0, OTP_LENGTH), otpVerified: false, verifyFailed: false }, ["otp"])}
+          onChange={(event) => patch({ otp: event.target.value.replace(/\D/g, "").slice(0, OTP_LENGTH), otpVerified: false, otpToken: "", verifyFailed: false }, ["otp"])}
           className="min-w-0 flex-1"
         />
         <Button
@@ -393,6 +481,12 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
           <p ref={statusRef} tabIndex={-1} role="status" aria-live="polite" className="sr-only outline-none">
             {status}
           </p>
+          {notice && (
+            <p role="status" className="flex items-start gap-2 rounded-xsm bg-warning-50 px-4 py-3 font-heading text-typo-sm text-warning-600">
+              <Icon name="alert-sm" className="mt-px" />
+              <span className="min-w-0 flex-1">{notice}</span>
+            </p>
+          )}
 
           <div className="flex flex-col gap-3">
             <ChoiceHeading id={`${ids}-question`}>Is the patient already registered with this hospital organization?</ChoiceHeading>
@@ -442,7 +536,7 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
                         [
                           ["Patient Name", verified.name],
                           ["UHID", verified.uhid ?? ""],
-                          ["Age", ageLabel(verified.age)],
+                          ["Age", verified.age === null ? "" : ageLabel(verified.age)],
                           ["Gender", verified.gender],
                         ] as const
                       ).map(([label, value]) => (
@@ -496,7 +590,7 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
                           +91 98123 12489 for help.
                         </span>
                       </p>
-                      <Button variant="text" size="sm" shape="pill" onClick={() => patch({ verifyFailed: false, otp: "", otpVerified: false })} className="w-[108px]">
+                      <Button variant="text" size="sm" shape="pill" onClick={() => patch({ verifyFailed: false })} className="w-[108px]">
                         Try again
                       </Button>
                     </>
@@ -585,6 +679,13 @@ function PatientDetailsForm({ doctor, draft }: { doctor: Doctor; draft: BookingD
                 <Input label="Relationship to Patient" readOnly tabIndex={-1} value={relationship} />
               </section>
             </>
+          )}
+
+          {formError && (
+            <p role="alert" className="flex items-start gap-2 rounded-xsm bg-warning-50 px-4 py-3 font-heading text-typo-sm text-warning-600">
+              <Icon name="alert-sm" className="mt-px" />
+              <span className="min-w-0 flex-1">{formError}</span>
+            </p>
           )}
 
           <FormActions onBack={back} />

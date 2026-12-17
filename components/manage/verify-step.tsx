@@ -1,51 +1,53 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useState, type FormEvent } from "react";
-import { BookingSkeleton } from "@/components/booking/booking-layout";
+import { useId, useState, type FormEvent } from "react";
 import { FormActions } from "@/components/booking/form-parts";
 import { OtpInput } from "@/components/ui/otp-input";
-import { maskMobile } from "@/lib/appointments/rules";
-import { MOCK_OTP, OTP_LENGTH, delay } from "@/lib/booking/patient";
-import { manageStore } from "@/lib/manage/store";
+import { lookupAppointment } from "@/lib/api/appointments";
+import { CODE } from "@/lib/api/codes";
+import { errorMessage, hasCode } from "@/lib/api/errors";
+import { verifyOtp } from "@/lib/api/otp";
+import { OTP_LENGTH } from "@/lib/booking/patient";
+import { rememberAppointment } from "@/lib/manage/appointment";
+import { appointmentNotFound, manageStore, requestLookupCode, type ManageSession } from "@/lib/manage/store";
+import { useSecondsUntil } from "@/lib/manage/use-countdown";
 import { useManageGuard } from "@/lib/manage/use-manage-guard";
-import { ManagePage } from "./manage-page";
+import { ManagePage, ManageSkeleton } from "./manage-page";
 
-const RESEND_SECONDS = 30;
 const TITLE = "Verify Your Mobile Number";
 
-const clock = (seconds: number) => `00:${String(seconds).padStart(2, "0")}`;
+/** "00:30" — the time left before a new code may be asked for. */
+const clock = (seconds: number) =>
+  `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+
+/** The message under the code field for a failed `POST /otp/verify`. */
+const otpProblem = (error: unknown) =>
+  hasCode(error, CODE.otpInvalid)
+    ? "Incorrect code. Please check and try again."
+    : errorMessage(error, "We couldn't check that code. Please try again.");
 
 /**
  * Manage step 2 of 4 — Figma G-02.02 "Verify Your Mobile Number" (desktop 170:58266, mobile
  * 170:58624; Invalid OTP 177:71683 / 177:72017). The OTP field has the four designed states (empty,
  * typing, complete ✓, error) and the resend timer ("Resend OTP in 00:30" → "Didn't receive the
- * code? Resend OTP"). Mock code: 482916.
+ * code? Resend OTP"). The code is sent and checked by the backend (`/otp/send`, `/otp/verify`; in
+ * development it is always 123456); once it is right, `lookupAppointment` opens the appointment.
  */
 export function VerifyMobileStep() {
-  const guard = useManageGuard({ needsVerified: false });
-  if (!guard) return <BookingSkeleton step={2} title={TITLE} />;
-  return <VerifyMobileForm mobile={guard.session.mobile} verified={guard.session.verified} />;
+  const session = useManageGuard("verify");
+  if (!session) return <ManageSkeleton step={2} title={TITLE} />;
+  return <VerifyMobileForm session={session} />;
 }
 
-function VerifyMobileForm({ mobile, verified }: { mobile: string; verified: boolean }) {
+function VerifyMobileForm({ session }: { session: ManageSession }) {
   const router = useRouter();
   const ids = useId();
   const [otp, setOtp] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [seconds, setSeconds] = useState(RESEND_SECONDS);
-  const [status, setStatus] = useState(`A code was sent to ${maskMobile(mobile)}.`);
-
-  useEffect(() => {
-    if (verified) router.replace("/manage-appointment/details");
-  }, [verified, router]);
-
-  useEffect(() => {
-    if (seconds <= 0) return;
-    const timer = window.setTimeout(() => setSeconds((s) => s - 1), 1000);
-    return () => window.clearTimeout(timer);
-  }, [seconds]);
+  const [busy, setBusy] = useState<"verify" | "resend" | null>(null);
+  const [status, setStatus] = useState(`A code was sent to ${session.maskedTarget}.`);
+  const seconds = useSecondsUntil(session.resendAt);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -55,30 +57,51 @@ function VerifyMobileForm({ mobile, verified }: { mobile: string; verified: bool
       document.getElementById(`${ids}-otp`)?.focus();
       return;
     }
-    setBusy(true);
-    await delay(800);
-    setBusy(false);
-    if (otp !== MOCK_OTP) {
-      setError("Incorrect code. Please check and try again.");
+    setBusy("verify");
+    try {
+      const proof = await verifyOtp(session.otpId, otp);
+      const found = await lookupAppointment({
+        ref: session.reference,
+        mobile: session.mobile,
+        otpVerificationToken: proof.verificationToken,
+      });
+      rememberAppointment(found.appointment);
+      manageStore.update({ verified: true, notice: null });
+      // Replace, so Back from the details returns to "Find Your Appointment", not to this page.
+      router.replace("/manage-appointment/details");
+    } catch (failure) {
+      if (hasCode(failure, CODE.appointmentNotFound)) {
+        appointmentNotFound();
+        router.replace("/manage-appointment");
+        return;
+      }
+      setError(otpProblem(failure));
       document.getElementById(`${ids}-otp`)?.focus();
-      return;
+    } finally {
+      setBusy(null);
     }
-    manageStore.update({ verified: true });
-    router.push("/manage-appointment/details");
   }
 
-  const resend = () => {
-    setOtp("");
+  async function resend() {
+    if (busy) return;
+    setBusy("resend");
     setError("");
-    setSeconds(RESEND_SECONDS);
-    setStatus(`A new code was sent to ${maskMobile(mobile)}.`);
-  };
+    try {
+      await requestLookupCode(session.reference, session.mobile, { reuse: false });
+      setOtp("");
+      setStatus(`A new code was sent to ${session.maskedTarget}.`);
+    } catch (failure) {
+      setError(errorMessage(failure, "We couldn't send a new code. Please try again."));
+    } finally {
+      setBusy(null);
+    }
+  }
 
   return (
     <ManagePage
       step={2}
       title={TITLE}
-      description={`Enter the one-time code sent to ${maskMobile(mobile)}.`}
+      description={`Enter the one-time code sent to ${session.maskedTarget}.`}
       crumb="Verify Your Mobile Number"
       label="Verify your mobile number"
       actionBar
@@ -104,8 +127,9 @@ function VerifyMobileForm({ mobile, verified }: { mobile: string; verified: bool
             Didn&apos;t receive the code?
             <button
               type="button"
+              disabled={busy !== null}
               onClick={resend}
-              className="rounded-xsm font-heading font-medium text-primary-800 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary-700"
+              className="rounded-xsm font-heading font-medium text-primary-800 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary-700 disabled:opacity-60"
             >
               Resend OTP
             </button>
@@ -116,7 +140,7 @@ function VerifyMobileForm({ mobile, verified }: { mobile: string; verified: bool
         bar="roomy"
         onBack={() => router.push("/manage-appointment")}
         continueLabel="Verify OTP"
-        loading={busy}
+        loading={busy === "verify"}
       />
     </ManagePage>
   );

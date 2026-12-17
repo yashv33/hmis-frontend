@@ -4,7 +4,8 @@ import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import { Radio } from "@/components/ui/radio";
 import { cn } from "@/lib/cn";
-import { HOSPITALS, SPECIALTIES, hospitalName } from "@/lib/find-doctor/doctors";
+import { useHospitals, useSpecialties } from "@/lib/api/use-resource";
+import { hospitalName } from "@/lib/find-doctor/doctors";
 import { useBodyScrollLock } from "@/lib/hooks/use-body-scroll-lock";
 import { useFocusTrap } from "@/lib/hooks/use-focus-trap";
 
@@ -13,8 +14,8 @@ export type FilterDraft = { specialty: string; hospital: string };
 type PanelProps = {
   draft: FilterDraft;
   onDraftChange: (draft: FilterDraft) => void;
-  /** How many doctors the draft selection would show ("4 doctors match your filters"). */
-  matchCount: number;
+  /** How many doctors the draft selection would show ("4 doctors match your filters"); `null` while counting. */
+  matchCount: number | null;
   /** Apply the draft and close ("Show 4 Doctors"). */
   onApply: () => void;
   /** Reset the draft selection ("Clear Filters"). */
@@ -22,19 +23,39 @@ type PanelProps = {
   onClose: () => void;
 };
 
-const SPECIALTY_OPTIONS = [{ value: "", label: "All Specialties" }].concat(
-  SPECIALTIES.map((s) => ({ value: s, label: s })),
-);
-const HOSPITAL_OPTIONS = [{ value: "", label: "All Hospitals" }].concat(
-  HOSPITALS.map((h) => ({ value: h, label: hospitalName(h) })),
-);
+type Option = { value: string; label: string };
+
+/**
+ * The radio lists, from the backend (`GET /specialties`, `GET /hospitals`). A value that is
+ * selected but not in the list (a hand-edited link) stays listed so the radios remain consistent.
+ */
+function useFilterOptions(draft: FilterDraft) {
+  const specialties = useSpecialties().data;
+  const hospitals = useHospitals().data;
+  const withCurrent = (options: Option[], value: string): Option[] =>
+    value && !options.some((o) => o.value === value) ? [...options, { value, label: value }] : options;
+  return {
+    specialtyOptions: withCurrent(
+      [{ value: "", label: "All Specialties" }, ...(specialties ?? []).map((s) => ({ value: s.name, label: s.name }))],
+      draft.specialty,
+    ),
+    hospitalOptions: withCurrent(
+      [
+        { value: "", label: "All Hospitals" },
+        ...(hospitals ?? []).map((h) => ({ value: h.city, label: hospitalName(h.city) })),
+      ],
+      draft.hospital,
+    ),
+  };
+}
 
 const labelOf = (options: { value: string; label: string }[], value: string) =>
   options.find((option) => option.value === value)?.label ?? options[0].label;
 
-const matchLabel = (count: number) =>
-  `${count} ${count === 1 ? "doctor matches" : "doctors match"} your filters`;
-const showLabel = (count: number) => `Show ${count} ${count === 1 ? "Doctor" : "Doctors"}`;
+const matchLabel = (count: number | null) =>
+  count === null ? "Counting doctors…" : `${count} ${count === 1 ? "doctor matches" : "doctors match"} your filters`;
+const showLabel = (count: number | null) =>
+  count === null ? "Show Doctors" : `Show ${count} ${count === 1 ? "Doctor" : "Doctors"}`;
 
 /* -------------------------------------------------------------------------------------------- */
 /* Desktop — "Filters Panel" Figma 61:4044 (600px popover under the search row)                   */
@@ -61,6 +82,7 @@ export function FiltersPopover({
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const [category, setCategory] = useState<Category>("specialty");
+  const { specialtyOptions, hospitalOptions } = useFilterOptions(draft);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -78,7 +100,7 @@ export function FiltersPopover({
   }, []);
 
   const isSpecialty = category === "specialty";
-  const options = isSpecialty ? SPECIALTY_OPTIONS : HOSPITAL_OPTIONS;
+  const options = isSpecialty ? specialtyOptions : hospitalOptions;
   const value = isSpecialty ? draft.specialty : draft.hospital;
 
   return (
@@ -108,8 +130,8 @@ export function FiltersPopover({
         <div role="group" aria-label="Filter by" className="flex w-[200px] shrink-0 flex-col self-stretch bg-pneutral-50 py-2">
           {(
             [
-              { key: "specialty", title: "Specialty", current: labelOf(SPECIALTY_OPTIONS, draft.specialty) },
-              { key: "hospital", title: "Hospital Name", current: labelOf(HOSPITAL_OPTIONS, draft.hospital) },
+              { key: "specialty", title: "Specialty", current: labelOf(specialtyOptions, draft.specialty) },
+              { key: "hospital", title: "Hospital Name", current: labelOf(hospitalOptions, draft.hospital) },
             ] as { key: Category; title: string; current: string }[]
           ).map(({ key, title, current }) => {
             const active = category === key;
@@ -227,6 +249,7 @@ export function FiltersSheet({
 }: PanelProps) {
   const sheetRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  const { specialtyOptions, hospitalOptions } = useFilterOptions(draft);
   useBodyScrollLock(true);
   useFocusTrap(sheetRef, true, { onEscape: onClose });
 
@@ -261,14 +284,14 @@ export function FiltersSheet({
           <SheetGroup
             title="Specialty"
             name="sheet-specialty"
-            options={SPECIALTY_OPTIONS}
+            options={specialtyOptions}
             value={draft.specialty}
             onChange={(specialty) => onDraftChange({ ...draft, specialty })}
           />
           <SheetGroup
             title="Hospital Name"
             name="sheet-hospital"
-            options={HOSPITAL_OPTIONS}
+            options={hospitalOptions}
             value={draft.hospital}
             onChange={(hospital) => onDraftChange({ ...draft, hospital })}
           />

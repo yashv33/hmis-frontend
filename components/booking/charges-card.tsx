@@ -1,8 +1,7 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
-import { chargesFor, paymentRequirement, paymentRequirementLabel, rupees } from "@/lib/booking/charges";
-import type { BookingDraft } from "@/lib/booking/store";
-import type { Doctor } from "@/lib/find-doctor/types";
+import type { ChargesDto } from "@/lib/api/types";
+import { PAYMENT_REQUIREMENT_LABEL, rupees } from "@/lib/booking/charges";
 
 /**
  * One charge row (Figma "Charge - …"): a 180px label column and the value, 16px apart. Every row
@@ -39,22 +38,24 @@ function ChargeRow({
 /**
  * Figma "Consultation Charges Card" (129:25377) — desktop right rail, and at the end of the summary
  * on mobile: fee, discount, tax, the total on a grey row and the payment requirement, with the
- * billing footnote.
+ * billing footnote. The amounts come from the backend's quote; nothing is collected online, the fee
+ * is paid at the hospital. While the quote loads the values show a dash.
  */
-export function ChargesCard({ doctor, draft, className }: { doctor: Doctor; draft: BookingDraft; className?: string }) {
-  const charges = chargesFor(doctor);
+export function ChargesCard({ charges, className }: { charges: ChargesDto | null; className?: string }) {
+  const dash = "—";
   return (
     <section
       aria-label="Consultation charges"
+      aria-busy={charges === null}
       className={cn("flex flex-col gap-3 rounded-lg border border-pneutral-200 bg-white p-4 lg:p-6", className)}
     >
       <h2 className="font-heading text-h6 font-semibold text-pneutral-900">Consultation Charges</h2>
       <dl>
-        <ChargeRow first label="Consultation Fee" value={rupees(charges.fee)} />
-        <ChargeRow label="Discount Amount" value={rupees(charges.discount)} />
-        <ChargeRow label="Tax Amount" value="As applicable" />
-        <ChargeRow total label="Total Amount" value={charges.totalLabel} />
-        <ChargeRow label="Payment Requirement" value={paymentRequirementLabel(paymentRequirement(draft))} />
+        <ChargeRow first label="Consultation Fee" value={charges ? rupees(charges.fee) : dash} />
+        <ChargeRow label="Discount Amount" value={charges ? rupees(charges.discount) : dash} />
+        <ChargeRow label="Tax Amount" value={charges ? charges.taxNote : dash} />
+        <ChargeRow total label="Total Amount" value={charges ? `₹${charges.totalLabel}` : dash} />
+        <ChargeRow label="Payment Requirement" value={PAYMENT_REQUIREMENT_LABEL} />
       </dl>
       <p className="font-heading text-typo-sm text-pneutral-700">
         The final amount is confirmed by billing before you pay.

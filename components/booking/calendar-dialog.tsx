@@ -4,10 +4,8 @@ import { useId, useState } from "react";
 import { Dialog } from "@/components/app/dialog";
 import { CONTROL_SHADOW, FILLED_CONTROL_SHADOW, Calendar } from "@/components/ui/calendar";
 import { cn } from "@/lib/cn";
-import { dayAvailability, lastBookableDate } from "@/lib/booking/availability";
+import { lastBookableDate } from "@/lib/booking/availability";
 import { now, parseISODate, todayISO } from "@/lib/booking/dates";
-import { hospitalName } from "@/lib/find-doctor/doctors";
-import type { Doctor } from "@/lib/find-doctor/types";
 
 const FOOTER_BUTTON =
   "flex h-8 items-center justify-center rounded-xsm p-2 font-paragraph text-typo-md font-medium outline-none transition-colors duration-150 " +
@@ -17,15 +15,23 @@ const FOOTER_BUTTON =
  * "Choose an appointment date" — Figma G-01.02 Calendar overlays: a 332px centred dialog on desktop
  * (118:10273) and a bottom sheet on mobile (118:10510). Picking a day only marks it; "Done" applies
  * it, "Cancel", Esc or the scrim leave the date as it was.
+ *
+ * Which days are open comes from the caller (`isAvailable`, usually the free-slot counts of the
+ * booking window); `subtitle` is the desktop-only "Dr. … · TiaMeds Hospital – …" line.
  */
 export function CalendarDialog({
-  doctor,
+  subtitle,
   value,
+  isAvailable,
+  maxDate,
   onDone,
   onClose,
 }: {
-  doctor: Doctor;
+  subtitle?: string;
   value: string | null;
+  isAvailable: (iso: string) => boolean;
+  /** Last day the calendar can show; defaults to the end of the booking window. */
+  maxDate?: string;
   onDone: (date: string) => void;
   onClose: () => void;
 }) {
@@ -41,9 +47,7 @@ export function CalendarDialog({
           Choose an appointment date
         </h2>
         <p id={descriptionId} className="font-heading text-typo-sm text-pneutral-700">
-          <span className="hidden lg:inline">
-            {doctor.name} · {hospitalName(doctor.hospital)}.{" "}
-          </span>
+          {subtitle && <span className="hidden lg:inline">{subtitle}. </span>}
           Greyed-out dates have no slots.
         </p>
       </div>
@@ -51,10 +55,10 @@ export function CalendarDialog({
         className="lg:self-center"
         initialMonth={parseISODate(picked ?? today)}
         minMonth={now()}
-        maxMonth={parseISODate(lastBookableDate())}
+        maxMonth={parseISODate(maxDate ?? lastBookableDate())}
         today={today}
         selected={picked}
-        isAvailable={(iso) => dayAvailability(doctor, iso).available > 0}
+        isAvailable={isAvailable}
         onSelect={setPicked}
         footer={
           <>

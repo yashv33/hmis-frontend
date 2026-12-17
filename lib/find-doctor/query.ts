@@ -1,8 +1,6 @@
-import { HOSPITALS, SPECIALTIES } from "./doctors";
-
 export const PAGE_SIZE = 6;
 
-/** Figma only draws the "Earliest available" value; the other two options are derived. */
+/** Figma only draws the "Earliest available" value; the other two options are derived. `search.ts` maps them to the API. */
 export const SORT_OPTIONS = [
   { value: "earliest", label: "Earliest available" },
   { value: "experience", label: "Most experienced" },
@@ -12,7 +10,7 @@ export const SORT_OPTIONS = [
 export type SortKey = (typeof SORT_OPTIONS)[number]["value"];
 export type ViewMode = "grid" | "list";
 
-/** Everything that lives in the URL. An empty string means "no filter". */
+/** Everything that lives in the URL. An empty string means "no filter". `hospital` is a city. */
 export type DoctorQuery = {
   q: string;
   sort: SortKey;
@@ -44,8 +42,9 @@ export function parseQuery(params: ParamReader): DoctorQuery {
     sort: pick(params.get("sort"), SORT_OPTIONS.map((o) => o.value), DEFAULT_QUERY.sort),
     view: pick(params.get("view"), ["grid", "list"] as const, DEFAULT_QUERY.view),
     page: Number.isFinite(page) && page > 0 ? page : 1,
-    specialty: pick(params.get("specialty"), ["", ...SPECIALTIES], ""),
-    hospital: pick(params.get("hospital"), ["", ...HOSPITALS], ""),
+    // The lists of specialties and hospitals come from the backend; an unknown value just finds nobody.
+    specialty: (params.get("specialty") ?? "").trim().slice(0, 60),
+    hospital: (params.get("hospital") ?? "").trim().slice(0, 60),
   };
 }
 

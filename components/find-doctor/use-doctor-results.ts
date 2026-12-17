@@ -1,37 +1,35 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { searchDoctors, type SearchResult } from "@/lib/find-doctor/mock-api";
 import { parseQuery } from "@/lib/find-doctor/query";
+import { searchDoctors, type SearchResult } from "@/lib/find-doctor/search";
 
 type Settled = { key: string; result: SearchResult | null };
 
 /**
- * Runs the mock search for a serialized query and exposes loading / error / result.
+ * Runs `GET /doctors` for a serialized query and exposes loading / error / result.
  * `loading` is derived — it is true whenever the latest settled response belongs to a
  * different request than the one now being asked for — so no state is set synchronously
- * inside the effect.
+ * inside the effect. A request that is no longer wanted is aborted.
  */
-export function useDoctorResults(queryString: string, simulate: string | null) {
+export function useDoctorResults(queryString: string) {
   const [attempt, setAttempt] = useState(0);
   const [settled, setSettled] = useState<Settled | null>(null);
-  const requestKey = `${queryString}|${simulate ?? ""}|${attempt}`;
+  const requestKey = `${queryString}|${attempt}`;
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     const query = parseQuery(new URLSearchParams(queryString));
-    searchDoctors(query, { simulate }).then(
+    searchDoctors(query, controller.signal).then(
       (result) => {
-        if (!cancelled) setSettled({ key: requestKey, result });
+        if (!controller.signal.aborted) setSettled({ key: requestKey, result });
       },
       () => {
-        if (!cancelled) setSettled({ key: requestKey, result: null });
+        if (!controller.signal.aborted) setSettled({ key: requestKey, result: null });
       },
     );
-    return () => {
-      cancelled = true;
-    };
-  }, [queryString, simulate, requestKey]);
+    return () => controller.abort();
+  }, [queryString, requestKey]);
 
   const loading = settled?.key !== requestKey;
   return {

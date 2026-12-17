@@ -1,14 +1,21 @@
+"use client";
+
 import Link from "next/link";
+import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { HOSPITALS } from "@/lib/home/content";
+import { useHospitals } from "@/lib/api/use-resource";
+import { toHomeHospitals } from "@/lib/home/content";
+import { ListError, ListSkeleton } from "./section-state";
 
 /**
  * "Our Hospitals Section" — Figma 123:16920 (desktop: three 384px cards) / 184:77762 (mobile:
  * stacked cards with Directions + Book buttons). "Book at this hospital" opens Find a Doctor
- * filtered to that hospital.
+ * filtered to that hospital. The hospitals come from the backend (`GET /hospitals`).
  */
 export function HospitalsSection() {
+  const resource = useHospitals();
+  const hospitals = useMemo(() => toHomeHospitals(resource.data ?? []), [resource.data]);
   return (
     <section aria-label="Our hospitals" className="bg-white">
       {/* ---------- mobile ---------- */}
@@ -24,8 +31,13 @@ export function HospitalsSection() {
             Book at any TiaMeds hospital that is open for online appointments.
           </p>
         </div>
+        {resource.loading ? (
+          <ListSkeleton rows={3} />
+        ) : resource.failed ? (
+          <ListError what="the hospitals" onRetry={resource.retry} />
+        ) : (
         <ul className="flex flex-col gap-3">
-          {HOSPITALS.map((h) => (
+          {hospitals.map((h) => (
             <li
               key={h.id}
               className="flex flex-col gap-4 rounded-lg border border-pneutral-200 bg-white p-4"
@@ -67,6 +79,7 @@ export function HospitalsSection() {
             </li>
           ))}
         </ul>
+        )}
         <Button href="/hospitals" variant="outlined" tone="secondary" shape="pill" fullWidth>
           See all 8 hospitals
         </Button>
@@ -81,8 +94,13 @@ export function HospitalsSection() {
               Book at any TiaMeds hospital that is open for online appointments.
             </p>
           </div>
+          {resource.loading ? (
+            <ListSkeleton rows={3} className="grid grid-cols-3 gap-6" />
+          ) : resource.failed ? (
+            <ListError what="the hospitals" onRetry={resource.retry} />
+          ) : (
           <ul className="grid grid-cols-3 gap-6">
-            {HOSPITALS.map((h) => (
+            {hospitals.map((h) => (
               <li key={h.id}>
                 <Link
                   href={h.bookHref}
@@ -104,6 +122,7 @@ export function HospitalsSection() {
               </li>
             ))}
           </ul>
+          )}
         </div>
       </div>
     </section>

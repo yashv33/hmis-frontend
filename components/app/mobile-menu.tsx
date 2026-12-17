@@ -9,9 +9,8 @@ import { Logo } from "@/components/ui/logo";
 import { cn } from "@/lib/cn";
 import { useBodyScrollLock } from "@/lib/hooks/use-body-scroll-lock";
 import { useFocusTrap } from "@/lib/hooks/use-focus-trap";
-import { isActive, labelFor, menuFor, type NavItem } from "@/lib/navigation/menu";
-import { useSignedIn } from "@/lib/session/auth";
-import { MOCK_USER } from "@/lib/session/mock-user";
+import { isActive, labelFor, menuFor, menuRole, type NavItem } from "@/lib/navigation/menu";
+import { useAccountUser, useSignedIn } from "@/lib/session/auth";
 import { AccountSummary } from "./account-summary";
 import { useShell } from "./app-shell";
 import { HELPLINE_NUMBER, HELPLINE_TEL } from "./dialogs";
@@ -36,14 +35,15 @@ export function MobileMenu({ open, onClose }: MobileMenuProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const pathname = usePathname();
   const signedIn = useSignedIn();
+  const user = useAccountUser();
   const { openDialog } = useShell();
 
   useBodyScrollLock(open);
   useFocusTrap(panelRef, open, { onEscape: onClose });
 
   if (!open) return null;
-  const items = menuFor(signedIn ? "mobile" : "guest-mobile", MOCK_USER.role);
   const placement = signedIn ? "mobile" : "guest-mobile";
+  const items = menuFor(placement, menuRole(user?.role));
 
   const renderRow = (item: NavItem) => {
     const active = isActive(item, pathname);

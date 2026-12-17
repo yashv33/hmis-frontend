@@ -2,29 +2,34 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { RESEND_COOLDOWN_SECONDS } from "@/lib/forgot-password/mock-api";
 import { formatClock, useCountdown } from "./use-countdown";
 
 type ResendOtpProps = {
-  /** Sends a new code. The countdown restarts once it resolves. */
-  onResend: () => Promise<void>;
+  /** How long the backend asks a visitor to wait before another code (`resendAfterSeconds`). */
+  cooldownSeconds: number;
+  /**
+   * Asks for a new code. Resolves `true` once one was sent, which restarts the countdown, and
+   * `false` when it was not — the caller shows why. It should not reject.
+   */
+  onResend: () => Promise<boolean>;
 };
 
 /**
  * Figma "Resend Timer": "Resend OTP in 00:30" counts down, then becomes
  * "Didn't receive the code?" + a "Resend OTP" text button (which restarts it).
  */
-export function ResendOtp({ onResend }: ResendOtpProps) {
-  const { remaining, ready, restart } = useCountdown(RESEND_COOLDOWN_SECONDS);
+export function ResendOtp({ cooldownSeconds, onResend }: ResendOtpProps) {
+  const { remaining, ready, restart } = useCountdown(cooldownSeconds);
   const [pending, setPending] = useState(false);
   const [sent, setSent] = useState(false);
 
   async function handleResend() {
     setPending(true);
     try {
-      await onResend();
-      setSent(true);
-      restart();
+      if (await onResend()) {
+        setSent(true);
+        restart();
+      }
     } finally {
       setPending(false);
     }

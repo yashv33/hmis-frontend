@@ -1,30 +1,39 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 
 /**
  * Whole-second countdown from `seconds` to 0, restartable. It is driven by a
  * deadline rather than by counting ticks, so it stays accurate in background tabs.
  */
 export function useCountdown(seconds: number) {
-  const [remaining, setRemaining] = useState(seconds);
+  // `null` is "a run has just begun": the full `seconds` show until the first tick, whatever they
+  // are by then (a restart must not carry a length from before the new one arrived).
+  const [left, setLeft] = useState<number | null>(null);
   const [epoch, setEpoch] = useState(0);
 
   useEffect(() => {
     const deadline = Date.now() + seconds * 1000;
     const timer = setInterval(() => {
-      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      setRemaining(left);
-      if (left === 0) clearInterval(timer);
+      const next = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setLeft(next);
+      if (next === 0) clearInterval(timer);
     }, 250);
     return () => clearInterval(timer);
   }, [seconds, epoch]);
 
-  const restart = useCallback(() => {
-    setRemaining(seconds);
-    setEpoch((value) => value + 1);
-  }, [seconds]);
+  // A page that is left is hidden, not unmounted, and its countdown starts over when it is shown
+  // again: it must not show the old run's time in the meantime.
+  useLayoutEffect(() => {
+    return () => setLeft(null);
+  }, []);
 
+  const restart = useCallback(() => {
+    setLeft(null);
+    setEpoch((value) => value + 1);
+  }, []);
+
+  const remaining = left ?? seconds;
   return { remaining, ready: remaining === 0, restart };
 }
 

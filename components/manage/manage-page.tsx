@@ -5,10 +5,13 @@ import { BookingHelpCard } from "@/components/layout/booking-help-card";
 import { Breadcrumb } from "@/components/layout/breadcrumb";
 import { BookingHeader, MANAGE_STEP_LABELS, type BookingStepNumber } from "@/components/booking/booking-header";
 import { BookingLayout, bookingCard } from "@/components/booking/booking-layout";
+import { StepError } from "@/components/booking/form-parts";
 import { SuccessHeader } from "@/components/booking/success-header";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { errorMessage } from "@/lib/api/errors";
+import type { AppointmentDisplayStatus } from "@/lib/api/types";
 import { cn } from "@/lib/cn";
-import type { Appointment } from "@/lib/appointments/store";
+import type { ManageLoad } from "@/lib/manage/use-manage-guard";
 
 /**
  * Page frame of the manage-appointment flows (Figma G-02 / G-03): "Home › Manage Appointment ›
@@ -69,10 +72,53 @@ export function ManagePage({
 }
 
 /**
- * A page's single action (Find Appointment, Back, Proceed to Payment). Desktop: at the end of the
- * card, under a divider unless `divider={false}`. Mobile: pinned to the bottom of the screen in
- * Figma's 81px "Bottom Action Bar" — pass the button full width; the page passes
- * `actionBar="single"` to ManagePage so its content stays clear of the bar.
+ * What a manage page shows before it has its appointment: the header with the manage steps (the
+ * booking skeleton would flash the booking steps) over an empty page.
+ */
+export function ManageSkeleton({ step, title }: { step: BookingStepNumber; title: string }) {
+  return (
+    <>
+      <BookingHeader step={step} title={title} labels={MANAGE_STEP_LABELS} />
+      <div aria-busy="true" className="min-h-[60vh]" />
+    </>
+  );
+}
+
+/**
+ * The page while `useManageLoad` has nothing to draw yet: the skeleton, or — when the request failed —
+ * the error with a way to try again.
+ */
+export function ManageWaiting({
+  step,
+  title,
+  view,
+  failedTitle = "We couldn't load your appointment",
+}: {
+  step: BookingStepNumber;
+  title: string;
+  view: Exclude<ManageLoad<unknown>, { status: "ready" }>;
+  failedTitle?: string;
+}) {
+  if (view.status !== "failed") return <ManageSkeleton step={step} title={title} />;
+  return (
+    <>
+      <BookingHeader step={step} title={title} labels={MANAGE_STEP_LABELS} />
+      <StepError
+        title={failedTitle}
+        onRetry={view.retry}
+        className="mx-auto w-full max-w-page px-4 py-6 lg:px-6 xl:px-0"
+      >
+        {errorMessage(view.error, "Something went wrong while contacting TiaMeds. Please try again.")}
+      </StepError>
+    </>
+  );
+}
+
+/**
+ * A page's single action (Find Appointment, Back). Desktop: at the end of the card, under a
+ * divider unless `divider={false}`. Mobile: pinned to the bottom of the screen in Figma's 81px
+ * "Bottom Action Bar" — pass the button full width; the page passes `actionBar="single"` to
+ * ManagePage so its content stays clear of the bar.
  */
 export function PinnedAction({ children, divider = true }: { children: ReactNode; divider?: boolean }) {
   return (
@@ -146,26 +192,16 @@ export function Rows({ children }: { children: ReactNode }) {
   return <dl>{children}</dl>;
 }
 
-export const appointmentStatusBadge = (a: Appointment) =>
-  a.status === "cancelled" ? (
+/**
+ * The status badge. Figma draws "Confirmed" (also for an appointment that was moved: it simply shows
+ * its new slot) and "Cancelled", so the backend's RESCHEDULED reads as Confirmed; a visit that is
+ * over (COMPLETED) has no frame and reads "Completed".
+ */
+export const appointmentStatusBadge = (status: AppointmentDisplayStatus) =>
+  status === "CANCELLED" ? (
     <StatusBadge tone="danger">Cancelled</StatusBadge>
+  ) : status === "COMPLETED" ? (
+    <StatusBadge tone="success">Completed</StatusBadge>
   ) : (
     <StatusBadge tone="success">Confirmed</StatusBadge>
-  );
-
-/**
- * Paid / Payment Due / Refund Initiated (Figma G-02.03, G-03.08). A cancelled booking that was
- * never paid owes nothing, so it reads "Not applicable" (the wording of G-03.05 "Not Paid").
- */
-export const paymentStatusBadge = (a: Appointment) =>
-  a.paymentStatus === "paid" ? (
-    <StatusBadge tone="success">Paid</StatusBadge>
-  ) : a.paymentStatus === "due" ? (
-    a.status === "cancelled" ? (
-      "Not applicable"
-    ) : (
-      <StatusBadge tone="warning">Payment Due</StatusBadge>
-    )
-  ) : (
-    <StatusBadge tone="warning">Refund Initiated</StatusBadge>
   );

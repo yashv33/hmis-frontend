@@ -9,7 +9,7 @@ import { bookingStore, clearBooking as clearDraft } from "@/lib/booking/store";
  */
 export function useBookingInProgress() {
   const draft = bookingStore.useStore();
-  return Boolean(draft.doctorId) && !draft.confirmation;
+  return Boolean(draft.doctor) && !draft.confirmation;
 }
 
 export const clearBooking = clearDraft;
